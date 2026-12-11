@@ -30,6 +30,7 @@
 extern crate alloc;
 
 pub mod control_id;
+pub mod control_id_keccak256;
 mod info;
 pub(crate) mod layout;
 mod poly_ext;

@@ -91,3 +91,41 @@ fn golden_seal_poseidon2_po2_16() {
         "6ceb0a8f173d871ccf4ea9feada4912af2ae8196aa05a8f6e93fd181aa761625",
     );
 }
+
+/// The k1 protocol (`RISC0_STARK:k1__`) end to end on the CPU HAL: the test program at po2 17
+/// under `"keccak-256"`, verified under [StarkParams::K1], with the seal layout of the Keccak
+/// identity stage (15,308 + 17 × 4,428 bytes). Grinds the 32-bit query proof of work on the CPU.
+#[test]
+#[ignore = "grinds a 32-bit proof of work on the CPU"]
+fn keccak_k1_round_trip() {
+    use risc0_zkp::{
+        core::hash::keccak::KeccakHashSuite, params::StarkParams, verify::verify_with_params,
+    };
+
+    let program = get_zkr_shared("test_recursion_circuit.zkr", 17).unwrap();
+    let a = Digest::from([0, 1, 2, 3, 4, 5, 6, 7]);
+    let b = Digest::from([8, 9, 10, 11, 12, 13, 14, 15]);
+    let t0 = std::time::Instant::now();
+    let receipt = with_noise_seed(NOISE_SEED, || {
+        let mut prover = Prover::new(program, "keccak-256");
+        prover.add_input_digest(&a, DigestKind::Poseidon2);
+        prover.add_input_digest(&b, DigestKind::Poseidon2);
+        prover.run().unwrap()
+    });
+    println!(
+        "k1 test program: {} words ({} B) in {:.1} s",
+        receipt.seal.len(),
+        receipt.seal.len() * 4,
+        t0.elapsed().as_secs_f64()
+    );
+    assert_eq!(receipt.seal.len() * 4, 15_308 + 17 * 4_428);
+    let suite = KeccakHashSuite::new_suite();
+    let check = |seal: &[u32]| {
+        verify_with_params(&StarkParams::K1, &crate::CIRCUIT, &suite, seal, |_, _| {
+            Ok(())
+        })
+    };
+    check(&receipt.seal).unwrap();
+    // The default protocol rejects it.
+    risc0_zkp::verify::verify(&crate::CIRCUIT, &suite, &receipt.seal, |_, _| Ok(())).unwrap_err();
+}

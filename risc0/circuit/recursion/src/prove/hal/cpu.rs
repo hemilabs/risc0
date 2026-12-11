@@ -24,7 +24,8 @@ use risc0_sys::ffi_wrap;
 use risc0_zkp::{
     core::{
         hash::{
-            poseidon2::Poseidon2HashSuite, poseidon_254::Poseidon254HashSuite, sha::Sha256HashSuite,
+            keccak::KeccakHashSuite, poseidon2::Poseidon2HashSuite,
+            poseidon_254::Poseidon254HashSuite, sha::Sha256HashSuite,
         },
         log2_ceil,
     },
@@ -189,6 +190,9 @@ pub(crate) fn recursion_prover(hashfn: &str) -> Result<Box<dyn RecursionProver>>
         "poseidon2" => (Poseidon2HashSuite::new_suite(), StarkParams::V1),
         "poseidon_254" => (Poseidon254HashSuite::new_suite(), StarkParams::V1),
         "sha-256" => (Sha256HashSuite::new_suite(), StarkParams::V1),
+        // The Keccak identity stage proves only here, on the CPU, under its own protocol
+        // (`RISC0_STARK:k1__`); the GPU provers reject the suite.
+        "keccak-256" => (KeccakHashSuite::new_suite(), StarkParams::K1),
         _ => bail!("Unsupported hashfn: {hashfn}"),
     };
 
