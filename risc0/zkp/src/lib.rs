@@ -25,6 +25,7 @@ pub mod core;
 pub mod hal;
 pub mod layout;
 mod merkle;
+pub mod params;
 #[cfg(feature = "prove")]
 pub mod prove;
 pub mod taps;
@@ -44,6 +45,12 @@ pub const MIN_PO2: usize = core::log2_ceil(1 + ZK_CYCLES);
 
 /// Inverse of Reed-Solomon Expansion Rate
 pub const INV_RATE: usize = 4;
+
+/// The number of parts the constraint quotient (the check polynomial, degree < 4n) is split
+/// into: [QUOTIENT_SPLIT] · EXT_SIZE check columns, evaluated at `z^QUOTIENT_SPLIT`. Fixed for
+/// every [params::StarkParams]; the LDE rate is separate ([params::StarkParams::lde_inv_rate]),
+/// although the default protocol's equals it.
+pub const QUOTIENT_SPLIT: usize = 4;
 
 const FRI_FOLD_PO2: usize = 4;
 

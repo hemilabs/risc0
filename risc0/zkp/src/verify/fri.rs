@@ -25,7 +25,6 @@ use crate::{
         ntt::{bit_reverse, interpolate_ntt},
     },
     verify::{merkle::MerkleTreeVerifier, read_iop::ReadIOP, VerificationError},
-    FRI_FOLD, FRI_FOLD_PO2, FRI_MIN_DEGREE, INV_RATE, QUERIES,
 };
 
 /// VerifyRoundInfo contains the data against which the queries for a particular
@@ -33,25 +32,31 @@ use crate::{
 /// the size of the domain of the polynomial, and the mixing parameter.
 struct VerifyRoundInfo<'a, F: Field> {
     domain: usize,
+    arity: usize,
     merkle: MerkleTreeVerifier<'a>,
     mix: F::ExtElem,
 }
 
 impl<'a, F: Field> VerifyRoundInfo<'a, F> {
+    /// A folding round of `arity` over `in_domain` points: its tree has `in_domain / arity`
+    /// leaves of `arity` extension elements each.
     pub fn new(
         iop: &mut ReadIOP<'a, F>,
         hashfn: &dyn HashFn<F>,
         in_domain: usize,
+        arity: usize,
+        queries: usize,
     ) -> Result<Self, VerificationError> {
-        let domain = in_domain / FRI_FOLD;
+        let domain = in_domain / arity;
         Ok(VerifyRoundInfo {
             domain,
+            arity,
             merkle: MerkleTreeVerifier::new(
                 iop,
                 hashfn,
                 domain,
-                FRI_FOLD * F::ExtElem::EXT_SIZE,
-                QUERIES,
+                arity * F::ExtElem::EXT_SIZE,
+                queries,
             )?,
             mix: iop.random_ext_elem(),
         })
@@ -73,11 +78,12 @@ where
         // Get the column data
         let hashfn = self.suite.hashfn.as_ref();
         let data = round.merkle.verify(self.iop().deref_mut(), hashfn, group)?;
-        let mut data_ext: Vec<F::ExtElem> = (0..FRI_FOLD)
+        let arity = round.arity;
+        let mut data_ext: Vec<F::ExtElem> = (0..arity)
             .map(|i| {
                 let mut inps = Vec::with_capacity(F::ExtElem::EXT_SIZE);
                 for j in 0..F::ExtElem::EXT_SIZE {
-                    inps.push(data[j * FRI_FOLD + i]);
+                    inps.push(data[j * arity + i]);
                 }
                 F::ExtElem::from_subelems(inps)
             })
@@ -87,7 +93,7 @@ where
             return Err(VerificationError::InvalidProof);
         }
         // Compute the new goal + pos
-        let root_po2 = log2_ceil(FRI_FOLD * round.domain);
+        let root_po2 = log2_ceil(arity * round.domain);
         let inv_wk = F::Elem::ROU_REV[root_po2].pow(group);
 
         interpolate_ntt::<F::Elem, F::ExtElem>(&mut data_ext);
@@ -104,40 +110,36 @@ where
     {
         let mut degree: usize = self.tot_cycles;
         let hashfn = self.suite.hashfn.as_ref();
-        let orig_domain = INV_RATE * degree;
+        let params = self.params;
+        let orig_domain = params.lde_inv_rate * degree;
         let mut domain = orig_domain;
-        // Prep the folding verifiers
-        let rounds_capacity = log2_ceil(degree.div_ceil(FRI_FOLD).div_ceil(FRI_FOLD_PO2));
-        let mut rounds = Vec::with_capacity(rounds_capacity);
-        while degree > FRI_MIN_DEGREE {
+        // Prep the folding verifiers: arities and stop degree from the parameters.
+        let arities = params.fri_round_arities(degree);
+        let mut rounds = Vec::with_capacity(arities.len());
+        for arity in arities {
             rounds.push(VerifyRoundInfo::new(
                 self.iop().deref_mut(),
                 hashfn,
                 domain,
+                arity,
+                params.queries,
             )?);
-            domain /= FRI_FOLD;
-            degree /= FRI_FOLD;
+            domain /= arity;
+            degree /= arity;
         }
-        // We want to minimize reallocation in verify, so make sure we
-        // didn't have to reallocate.
-        assert!(
-            rounds.len() <= rounds_capacity,
-            "Did not allocate enough rounds; needed {} for degree {} but only allocated {}",
-            rounds.len(),
-            degree,
-            rounds_capacity
-        );
         // Grab the final coeffs + commit
         let final_coeffs = self
             .iop()
             .read_field_elem_slice(F::ExtElem::EXT_SIZE * degree)?;
         let final_digest = hashfn.hash_elem_slice(final_coeffs);
         self.iop().commit(&final_digest);
+        // The query proof of work: after the final coefficients, before the positions.
+        self.iop().verify_pow(params.query_pow_bits, "query")?;
         // Get the generator for the final polynomial evaluations
         let gen = <F::Elem as RootsOfUnity>::ROU_FWD[log2_ceil(domain)];
         // Do queries
         let mut poly_buf: Vec<F::ExtElem> = Vec::with_capacity(degree);
-        for _ in 0..QUERIES {
+        for _ in 0..params.queries {
             let mut pos = self.iop().random_bits(log2_ceil(orig_domain)) as usize;
             // Do the 'inner' verification for this index
             let mut goal = inner(pos)?;

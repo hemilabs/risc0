@@ -70,6 +70,8 @@ pub struct PolyGroup<H: Hal> {
     /// Restored to device via `restore_evaluated_from_host`.
     pub evaluated_host: Option<Rc<Vec<H::Elem>>>,
     pub merkle: MerkleTreeProver<H>,
+    /// Inverse rate of the LDE in `evaluated` (`domain = size · inv_rate`).
+    pub inv_rate: usize,
 }
 
 impl<H: Hal> Clone for PolyGroup<H> {
@@ -82,6 +84,7 @@ impl<H: Hal> Clone for PolyGroup<H> {
             evaluated: self.evaluated.clone(),
             evaluated_host: self.evaluated_host.clone(),
             merkle: self.merkle.clone(),
+            inv_rate: self.inv_rate,
         }
     }
 }
@@ -182,11 +185,16 @@ impl<H: Hal> PolyGroup<H> {
         self.restore_coeffs(hal);
         let coeffs = self.coeffs.as_ref().expect("coeffs must be present");
         let size = coeffs.size() / self.count;
-        let domain = size * INV_RATE;
+        let domain = size * self.inv_rate;
         let evaluated = hal.alloc_elem("evaluated", self.count * domain);
         // Coefficients are bit-reversed; undo before expand+NTT
         hal.batch_bit_reverse(coeffs, self.count);
-        hal.batch_expand_into_evaluate_ntt(&evaluated, coeffs, self.count, log2_ceil(INV_RATE));
+        hal.batch_expand_into_evaluate_ntt(
+            &evaluated,
+            coeffs,
+            self.count,
+            log2_ceil(self.inv_rate),
+        );
         // Re-bit-reverse coefficients (other code expects them bit-reversed)
         hal.batch_bit_reverse(coeffs, self.count);
         self.merkle.set_matrix(evaluated);
@@ -276,12 +284,14 @@ impl<H: Hal> PolyGroup<H> {
         let count = host.count;
         let coeffs = hal.copy_from_elem(host.name, &host.coeffs);
         let size = host.coeffs.len() / count;
-        let domain = size * INV_RATE;
-        assert_eq!(host.params.row_size, domain);
+        // The copy's tree has one leaf per LDE row: its row count fixes the rate.
+        let domain = host.params.row_size;
+        let inv_rate = domain / size;
+        assert_eq!(size * inv_rate, domain);
         assert_eq!(host.params.col_size, count);
         let evaluated = hal.alloc_elem("evaluated", count * domain);
         hal.batch_bit_reverse(&coeffs, count);
-        hal.batch_expand_into_evaluate_ntt(&evaluated, &coeffs, count, log2_ceil(INV_RATE));
+        hal.batch_expand_into_evaluate_ntt(&evaluated, &coeffs, count, log2_ceil(inv_rate));
         hal.batch_bit_reverse(&coeffs, count);
         let merkle = MerkleTreeProver::from_host(
             hal,
@@ -299,6 +309,7 @@ impl<H: Hal> PolyGroup<H> {
             evaluated: Some(evaluated),
             evaluated_host: None,
             merkle,
+            inv_rate,
         }
     }
 }
@@ -317,7 +328,26 @@ impl<H: Hal> PolyGroup<H> {
         size: usize,
         name: &'static str,
     ) -> Self {
-        Self::new_impl(hal, coeffs, None, false, count, size, name)
+        Self::new_impl(
+            hal, coeffs, None, false, count, size, name, INV_RATE, QUERIES,
+        )
+    }
+
+    /// [Self::new] with the LDE inverse rate and query count of a protocol other than the
+    /// default ([crate::params::StarkParams]); the queries set the Merkle tree's top layer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_params(
+        hal: &H,
+        coeffs: H::Buffer<H::Elem>,
+        count: usize,
+        size: usize,
+        name: &'static str,
+        inv_rate: usize,
+        queries: usize,
+    ) -> Self {
+        Self::new_impl(
+            hal, coeffs, None, false, count, size, name, inv_rate, queries,
+        )
     }
 
     /// Build from coefficients (natural order) and their already-computed LDE, as
@@ -330,7 +360,17 @@ impl<H: Hal> PolyGroup<H> {
         size: usize,
         name: &'static str,
     ) -> Self {
-        Self::new_impl(hal, coeffs, Some(evaluated), false, count, size, name)
+        Self::new_impl(
+            hal,
+            coeffs,
+            Some(evaluated),
+            false,
+            count,
+            size,
+            name,
+            INV_RATE,
+            QUERIES,
+        )
     }
 
     /// [Self::new_with_evaluated] for coefficients still in bit-reversed order, as
@@ -344,11 +384,22 @@ impl<H: Hal> PolyGroup<H> {
         size: usize,
         name: &'static str,
     ) -> Self {
-        Self::new_impl(hal, coeffs, Some(evaluated), true, count, size, name)
+        Self::new_impl(
+            hal,
+            coeffs,
+            Some(evaluated),
+            true,
+            count,
+            size,
+            name,
+            INV_RATE,
+            QUERIES,
+        )
     }
 
     /// `coeffs_bit_reversed`: `coeffs` (with `pre_evaluated`) is still bit-reversed. Without
     /// `pre_evaluated` it always is (the expand NTT reads that order).
+    #[allow(clippy::too_many_arguments)]
     fn new_impl(
         hal: &H,
         coeffs: H::Buffer<H::Elem>,
@@ -357,10 +408,12 @@ impl<H: Hal> PolyGroup<H> {
         count: usize,
         size: usize,
         name: &'static str,
+        inv_rate: usize,
+        queries: usize,
     ) -> Self {
         scope_with!("poly_group({})", name);
         assert_eq!(coeffs.size(), count * size);
-        let domain = size * INV_RATE;
+        let domain = size * inv_rate;
         let t0 = std::time::Instant::now();
         // See the coeffs spill below.
         let spill_enabled = size >= (1 << 22) && !unified_memory_gpu(hal);
@@ -378,7 +431,7 @@ impl<H: Hal> PolyGroup<H> {
             }
             None => {
                 let evaluated = hal.alloc_elem("evaluated", count * domain);
-                hal.batch_expand_into_evaluate_ntt(&evaluated, &coeffs, count, log2_ceil(INV_RATE));
+                hal.batch_expand_into_evaluate_ntt(&evaluated, &coeffs, count, log2_ceil(inv_rate));
                 (evaluated, true)
             }
         };
@@ -422,7 +475,7 @@ impl<H: Hal> PolyGroup<H> {
             &evaluated,
             domain,
             count,
-            QUERIES,
+            queries,
             coeffs_dev
                 .as_ref()
                 .filter(|_| merkle_bit_reverse)
@@ -447,6 +500,7 @@ impl<H: Hal> PolyGroup<H> {
             evaluated: Some(evaluated),
             evaluated_host: None,
             merkle,
+            inv_rate,
         }
     }
 }

@@ -19,7 +19,7 @@ use risc0_core::field::{Elem, Field};
 use crate::{
     core::{
         digest::Digest,
-        hash::{Rng, RngFactory},
+        hash::{keccak, Rng, RngFactory},
     },
     verify::VerificationError,
 };
@@ -78,6 +78,29 @@ impl<'a, F: Field> ReadIOP<'a, F> {
 
     pub fn commit(&mut self, digest: &Digest) {
         self.rng.mix(digest);
+    }
+
+    /// Check a proof of work of `bits` bits (none if 0) at site `site`: read the nonce words
+    /// `[hi, lo]` (each below P), require the first `bits` bits of
+    /// `keccak256(0x04 ‖ s ‖ BE64(hi·2³² + lo))` to be zero for the transcript state `s`, then
+    /// mix that hash in. Only suites with a PoW state (`"keccak-256"`) support it.
+    pub fn verify_pow(&mut self, bits: u32, site: &'static str) -> Result<(), VerificationError> {
+        if bits == 0 {
+            return Ok(());
+        }
+        let words = self.read_u32s(2)?;
+        let nonce = keccak::nonce_from_words(words[0], words[1])
+            .ok_or(VerificationError::ReceiptFormatError)?;
+        let state = self
+            .rng
+            .pow_state()
+            .ok_or(VerificationError::InvalidHashSuite)?;
+        let hash = keccak::pow_hash(&state, nonce);
+        if !keccak::pow_ok(&hash, bits) {
+            return Err(VerificationError::InvalidProofOfWork { site });
+        }
+        self.rng.mix(&Digest::from(hash));
+        Ok(())
     }
 
     /// Checks that the entire data of the IOP has been read.

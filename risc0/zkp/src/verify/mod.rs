@@ -32,12 +32,13 @@ use risc0_core::field::{Elem, ExtElem, Field, RootsOfUnity};
 
 use crate::{
     adapter::{
-        CircuitCoreDef, ProtocolInfo, PROOF_SYSTEM_INFO, REGISTER_GROUP_ACCUM, REGISTER_GROUP_CODE,
+        CircuitCoreDef, ProtocolInfo, REGISTER_GROUP_ACCUM, REGISTER_GROUP_CODE,
         REGISTER_GROUP_DATA,
     },
     core::{digest::Digest, hash::HashSuite, log2_ceil},
+    params::StarkParams,
     taps::TapSet,
-    INV_RATE, MAX_CYCLES_PO2, QUERIES,
+    MAX_CYCLES_PO2, QUOTIENT_SPLIT,
 };
 
 // If true, enable tracing of verifier internals.
@@ -88,6 +89,11 @@ pub enum VerificationError {
     UnresolvedAssumption {
         digest: Digest,
     },
+    /// A proof-of-work nonce whose hash lacks the required leading zero bits (site `"A"`, `"B"`
+    /// or `"query"`).
+    InvalidProofOfWork {
+        site: &'static str,
+    },
 }
 
 impl fmt::Debug for VerificationError {
@@ -132,6 +138,9 @@ impl fmt::Display for VerificationError {
             VerificationError::UnresolvedAssumption { digest } => {
                 write!(f, "receipt contains an unresolved assumption: {digest}")
             }
+            VerificationError::InvalidProofOfWork { site } => {
+                write!(f, "proof of work at site {site} is invalid")
+            }
         }
     }
 }
@@ -140,7 +149,7 @@ impl fmt::Display for VerificationError {
 impl std::error::Error for VerificationError {}
 
 trait VerifyParams<F: Field> {
-    const CHECK_SIZE: usize = INV_RATE * F::ExtElem::EXT_SIZE;
+    const CHECK_SIZE: usize = QUOTIENT_SPLIT * F::ExtElem::EXT_SIZE;
 }
 
 #[stability::unstable]
@@ -150,6 +159,7 @@ where
 {
     taps: &'a TapSet<'a>,
     suite: &'a HashSuite<F>,
+    params: StarkParams,
     iop: RefCell<ReadIOP<'a, F>>,
     po2: usize,
     tot_cycles: usize,
@@ -160,13 +170,26 @@ where
 impl<F: Field> VerifyParams<F> for Verifier<'_, F> {}
 
 impl<'a, F: Field> Verifier<'a, F> {
-    /// Start a new verification session.
+    /// Start a new verification session of the default protocol ([StarkParams::V1]).
     #[stability::unstable]
     pub fn new(taps: &'a TapSet<'a>, suite: &'a HashSuite<F>, seal: &'a [u32]) -> Self {
+        Self::new_with_params(taps, suite, seal, StarkParams::V1)
+    }
+
+    /// Start a new verification session of the protocol `params`, which the caller takes from
+    /// its trusted context (never from the seal).
+    #[stability::unstable]
+    pub fn new_with_params(
+        taps: &'a TapSet<'a>,
+        suite: &'a HashSuite<F>,
+        seal: &'a [u32],
+        params: StarkParams,
+    ) -> Self {
         trace_if_enabled!("Starting verify");
         Self {
             taps,
             suite,
+            params,
             po2: 0,
             tot_cycles: 0,
             iop: RefCell::new(ReadIOP::new(seal, suite.rng.as_ref())),
@@ -183,12 +206,15 @@ impl<'a, F: Field> Verifier<'a, F> {
 
     #[stability::unstable]
     pub fn commit_circuit_info(&mut self, circuit_info: &ProtocolInfo) {
-        trace_if_enabled!("Verifying protocol={PROOF_SYSTEM_INFO} circuit {circuit_info}");
+        trace_if_enabled!(
+            "Verifying protocol={} circuit {circuit_info}",
+            self.params.info
+        );
         // At the start of the protocol, seed the Fiat-Shamir transcript with context information
         // about the proof system and circuit.
         let hashfn = self.suite.hashfn.as_ref();
         self.iop()
-            .commit(&hashfn.hash_elem_slice(&PROOF_SYSTEM_INFO.encode()));
+            .commit(&hashfn.hash_elem_slice(&self.params.info.encode()));
         self.iop()
             .commit(&hashfn.hash_elem_slice(&circuit_info.encode()));
     }
@@ -207,11 +233,16 @@ impl<'a, F: Field> Verifier<'a, F> {
             return Err(VerificationError::ReceiptFormatError);
         }
         let group_size = self.taps.group_size(reg_group_id);
-        let domain = INV_RATE * self.tot_cycles;
+        let domain = self.params.lde_inv_rate * self.tot_cycles;
         let hashfn = self.suite.hashfn.as_ref();
 
-        let merkle =
-            MerkleTreeVerifier::new(self.iop().deref_mut(), hashfn, domain, group_size, QUERIES)?;
+        let merkle = MerkleTreeVerifier::new(
+            self.iop().deref_mut(),
+            hashfn,
+            domain,
+            group_size,
+            self.params.queries,
+        )?;
         self.merkle_verifiers[reg_group_id] = Some(merkle);
         let root = self.merkle_verifiers[reg_group_id].as_ref().unwrap().root();
         trace_if_enabled!(
@@ -267,7 +298,7 @@ impl<'a, F: Field> Verifier<'a, F> {
             ret += num * divisor.inv();
         }
         let check_num = tot[combo_count] - combo_u[self.taps.tot_combo_backs];
-        let check_div = x - z.pow(INV_RATE);
+        let check_div = x - z.pow(QUOTIENT_SPLIT);
         ret += check_num * check_div.inv();
         ret
     }
@@ -297,15 +328,18 @@ impl<'a, F: Field> Verifier<'a, F> {
         trace_if_enabled!("Poly mix: {poly_mix:?}");
 
         let hashfn = self.suite.hashfn.as_ref();
-        let domain = INV_RATE * self.tot_cycles;
+        let domain = self.params.lde_inv_rate * self.tot_cycles;
         let check_merkle = MerkleTreeVerifier::new(
             self.iop().deref_mut(),
             hashfn,
             domain,
             Self::CHECK_SIZE,
-            QUERIES,
+            self.params.queries,
         )?;
         trace_if_enabled!("Check merkle root: {}", check_merkle.root());
+
+        // Proof-of-work site A: after the check root, before z (it divides only the DEEP term).
+        self.iop().verify_pow(self.params.site_a_pow_bits, "A")?;
 
         // Get a pseudorandom DEEP query point
         // See DEEP-ALI protocol from DEEP-FRI paper for details on DEEP query.
@@ -329,6 +363,10 @@ impl<'a, F: Field> Verifier<'a, F> {
             .read_field_elem_slice(num_taps + Self::CHECK_SIZE)?;
         let hash_u = hashfn.hash_ext_elem_slice(coeff_u);
         self.iop().commit(&hash_u);
+
+        // Proof-of-work site B: after the commit of the DEEP evaluations, before the DEEP
+        // batching mix (it divides only the batching term).
+        self.iop().verify_pow(self.params.site_b_pow_bits, "B")?;
 
         // Now, convert U polynomials from coefficient form to evaluation form
         let mut cur_pos = 0;
@@ -496,7 +534,7 @@ impl<'a, F: Field> Verifier<'a, F> {
 /// Verify a seal is valid for the given circuit, and code checking function.
 ///
 /// This version of `verify` has a fixed IOP protocol that's used by
-/// multiple circuits.
+/// multiple circuits, with the default parameters ([StarkParams::V1]).
 // Circuits that don't share this protocol may use [Verifier] directly once it's stabilized.
 pub fn verify<F, C, CheckCode>(
     circuit: &C,
@@ -509,11 +547,28 @@ where
     C: CircuitCoreDef<F>,
     CheckCode: Fn(u32, &Digest) -> Result<(), VerificationError>,
 {
-    if seal.is_empty() {
+    verify_with_params(&StarkParams::V1, circuit, suite, seal, check_code)
+}
+
+/// [verify] under the protocol parameters `params`, which the caller takes from its trusted
+/// context (never from the seal). The transcript is seeded with `params.info`.
+pub fn verify_with_params<F, C, CheckCode>(
+    params: &StarkParams,
+    circuit: &C,
+    suite: &HashSuite<F>,
+    seal: &[u32],
+    check_code: CheckCode,
+) -> Result<(), VerificationError>
+where
+    F: Field,
+    C: CircuitCoreDef<F>,
+    CheckCode: Fn(u32, &Digest) -> Result<(), VerificationError>,
+{
+    if seal.is_empty() || !params.is_supported() {
         return Err(VerificationError::ReceiptFormatError);
     }
 
-    let mut verifier = Verifier::<F>::new(circuit.get_taps(), suite, seal);
+    let mut verifier = Verifier::<F>::new_with_params(circuit.get_taps(), suite, seal, *params);
     verifier.commit_circuit_info(&C::CIRCUIT_INFO);
 
     // Read the globals (i.e. outputs) from the IOP, and mix them into the Fiat-Shamir state.

@@ -16,9 +16,12 @@ use alloc::vec::Vec;
 
 use risc0_core::field::{Elem, Field};
 
-use crate::core::{
-    digest::Digest,
-    hash::{Rng, RngFactory},
+use crate::{
+    core::{
+        digest::Digest,
+        hash::{keccak, Rng, RngFactory},
+    },
+    prove::pow::{grind_cpu, PowGrinder},
 };
 
 pub struct WriteIOP<F: Field> {
@@ -59,6 +62,31 @@ impl<F: Field> WriteIOP<F> {
     /// earlier or a Merkle root).
     pub fn commit(&mut self, message: &Digest) {
         self.rng.mix(message);
+    }
+
+    /// A proof of work of `bits` bits (none if 0): search a nonce for the transcript state with
+    /// `grinder` (re-checked; [CpuPowGrinder] when it is `None`, returns nothing or returns an
+    /// invalid nonce), write it as the words `[hi, lo]` and mix its hash in. Needs a suite with
+    /// a PoW state (`"keccak-256"`). Returns the nonce.
+    pub fn pow(&mut self, bits: u32, grinder: Option<&dyn PowGrinder>) -> u64 {
+        if bits == 0 {
+            return 0;
+        }
+        let state = self
+            .rng
+            .pow_state()
+            .expect("a proof of work needs a hash suite with a PoW state (keccak-256)");
+        let nonce = match grinder.map(|g| g.grind(&state, bits, 0)) {
+            Some(Some(n)) if keccak::pow_valid(&state, bits, n) => n,
+            Some(Some(n)) => {
+                tracing::warn!("PoW grinder returned an invalid nonce {n}; grinding on the CPU");
+                grind_cpu(&state, bits, 0)
+            }
+            Some(None) | None => grind_cpu(&state, bits, 0),
+        };
+        self.write_u32_slice(&keccak::nonce_words(nonce).unwrap());
+        self.rng.mix(&Digest::from(keccak::pow_hash(&state, nonce)));
+        nonce
     }
 
     /// Get a cryptographically uniform u32

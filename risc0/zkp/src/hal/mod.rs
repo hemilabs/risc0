@@ -40,7 +40,7 @@ use risc0_core::{
 
 use crate::{
     core::{digest::Digest, hash::HashSuite, poly::poly_divide},
-    INV_RATE,
+    QUOTIENT_SPLIT,
 };
 
 pub trait Buffer<T>: Clone {
@@ -81,7 +81,7 @@ pub trait Hal {
     type ExtElem: ExtElem<SubElem = Self::Elem>;
     type Buffer<T: Clone + Debug + PartialEq>: Buffer<T>;
 
-    const CHECK_SIZE: usize = INV_RATE * Self::ExtElem::EXT_SIZE;
+    const CHECK_SIZE: usize = QUOTIENT_SPLIT * Self::ExtElem::EXT_SIZE;
 
     fn has_unified_memory(&self) -> bool;
 
