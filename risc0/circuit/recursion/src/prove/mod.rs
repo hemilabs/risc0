@@ -29,6 +29,8 @@ mod pinned {
 }
 mod preflight;
 mod program;
+#[cfg(test)]
+mod seal_tests;
 mod witgen;
 pub mod zkr;
 
