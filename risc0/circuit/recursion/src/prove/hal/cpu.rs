@@ -33,7 +33,8 @@ use risc0_zkp::{
         map_pow, RootsOfUnity as _,
     },
     hal::{cpu::CpuBuffer, AccumPreflight, CircuitHal},
-    INV_RATE,
+    params::StarkParams,
+    QUOTIENT_SPLIT,
 };
 
 use crate::{
@@ -129,8 +130,10 @@ impl CircuitHal<CpuHal> for CpuCircuitHal {
         po2: usize,
         steps: usize,
     ) {
-        const EXP_PO2: usize = log2_ceil(INV_RATE);
-        let domain = steps * INV_RATE;
+        // The quotient domain (4n rows), whatever the LDE rate: the prover hands a higher-rate
+        // LDE's rows on it (the C++ kernel bakes this factor as kInvRate).
+        const EXP_PO2: usize = log2_ceil(QUOTIENT_SPLIT);
+        let domain = steps * QUOTIENT_SPLIT;
 
         let ctrl = groups[REGISTER_GROUP_CTRL].as_slice();
         let data = groups[REGISTER_GROUP_DATA].as_slice();
@@ -182,14 +185,18 @@ impl CircuitHal<CpuHal> for CpuCircuitHal {
 
 #[allow(dead_code)]
 pub(crate) fn recursion_prover(hashfn: &str) -> Result<Box<dyn RecursionProver>> {
-    let suite = match hashfn {
-        "poseidon2" => Poseidon2HashSuite::new_suite(),
-        "poseidon_254" => Poseidon254HashSuite::new_suite(),
-        "sha-256" => Sha256HashSuite::new_suite(),
+    let (suite, params) = match hashfn {
+        "poseidon2" => (Poseidon2HashSuite::new_suite(), StarkParams::V1),
+        "poseidon_254" => (Poseidon254HashSuite::new_suite(), StarkParams::V1),
+        "sha-256" => (Sha256HashSuite::new_suite(), StarkParams::V1),
         _ => bail!("Unsupported hashfn: {hashfn}"),
     };
 
     let hal = Arc::new(CpuHal::new(suite));
     let circuit_hal = Arc::new(CpuCircuitHal);
-    Ok(Box::new(RecursionProverImpl::new(hal, circuit_hal)))
+    Ok(Box::new(RecursionProverImpl::new_with_params(
+        hal,
+        circuit_hal,
+        params,
+    )))
 }

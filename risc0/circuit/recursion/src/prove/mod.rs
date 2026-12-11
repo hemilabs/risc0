@@ -48,14 +48,15 @@ use risc0_core::scope;
 
 static VERBOSE: LazyLock<bool> = LazyLock::new(|| std::env::var("RISC0_VERBOSE").is_ok());
 use risc0_zkp::{
-    adapter::{CircuitInfo, PROOF_SYSTEM_INFO},
+    adapter::CircuitInfo,
     core::digest::Digest,
     field::{
         baby_bear::{BabyBear, BabyBearElem, BabyBearExtElem},
         Elem as _,
     },
     hal::{Buffer, CircuitHal, Hal},
-    prove::poly_group::PolyGroup,
+    params::StarkParams,
+    prove::{poly_group::PolyGroup, pow::PowGrinder},
 };
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +69,7 @@ use crate::{
 };
 
 pub use self::ctrl_persist::{prewarm_p254_ctrl, P254Prewarm};
+
 pub use self::preflight::{InputStream, Preflight};
 pub use self::program::Program;
 
@@ -269,12 +271,23 @@ pub struct Prover {
     prepared_preflight: Option<Preflight>,
     /// Streaming: the rest of the input arrives here while `prepare()` runs.
     stream: Option<Arc<InputStream>>,
+    /// The query proof-of-work search, for protocols with one ([Self::set_pow_grinder]).
+    pow_grinder: Option<Arc<dyn PowGrinder>>,
 }
 
 thread_local! {
     // Cache provers by hashfn to avoid recreating HAL + circuit_hal each call.
     static PROVER_CACHE: RefCell<HashMap<String, Box<dyn RecursionProver>>> =
         RefCell::new(HashMap::new());
+
+    /// The grinder of the [Prover::run] in progress on this thread, for the cached prover's
+    /// `prove` (whose signature the GPU provers share) to hand to the STARK prover.
+    static POW_GRINDER: RefCell<Option<Arc<dyn PowGrinder>>> = const { RefCell::new(None) };
+}
+
+/// The grinder [Prover::run] set for the proof running on this thread, if any.
+fn current_pow_grinder() -> Option<Arc<dyn PowGrinder>> {
+    POW_GRINDER.with(|g| g.borrow().clone())
 }
 
 /// Kinds of digests recognized by the recursion program language.
@@ -295,7 +308,15 @@ impl Prover {
             input: VecDeque::new(),
             prepared_preflight: None,
             stream: None,
+            pow_grinder: None,
         }
+    }
+
+    /// Search the query proof of work of a protocol that has one (the `"keccak-256"` identity
+    /// stage, [StarkParams::K1]) with `grinder`; the STARK prover re-checks its nonce and grinds
+    /// on the CPU when it is missing or wrong. Without this the CPU grinder runs.
+    pub fn set_pow_grinder(&mut self, grinder: Arc<dyn PowGrinder>) {
+        self.pow_grinder = Some(grinder);
     }
 
     /// Words added from now on via the returned stream (not `add_input`) reach a running
@@ -521,6 +542,13 @@ impl Prover {
         // Take input instead of cloning to avoid copying ~4-8MB of seal data per call.
         let input = std::mem::take(&mut self.input);
         let preflight = self.prepared_preflight.take();
+        struct RestoreGrinder(Option<Arc<dyn PowGrinder>>);
+        impl Drop for RestoreGrinder {
+            fn drop(&mut self) {
+                POW_GRINDER.with(|g| *g.borrow_mut() = self.0.take());
+            }
+        }
+        let _restore = RestoreGrinder(POW_GRINDER.with(|g| g.replace(self.pow_grinder.clone())));
         PROVER_CACHE.with(|cache| {
             let mut cache = cache.borrow_mut();
             if !cache.contains_key(&hashfn) {
@@ -544,6 +572,9 @@ where
 {
     hal: Arc<H>,
     circuit_hal: Arc<C>,
+    /// The STARK protocol this prover proves with: [StarkParams::V1], or [StarkParams::K1] for
+    /// the CPU `"keccak-256"` prover. Its info string seeds the transcript.
+    params: StarkParams,
     // Cache ctrl PolyGroup by program to skip iNTT/expand/merkle on
     // repeated proofs with the same program (e.g. 43 lifts all use the same ZKR).
     cached_ctrl_group: RefCell<HashMap<CtrlKey, PolyGroup<H>>>,
@@ -646,7 +677,8 @@ where
             .entry(ctrl_key)
             .or_insert_with(|| ctrl.clone());
         if !self.cached_ctrl_group.borrow().contains_key(&ctrl_key) {
-            let mut prover = risc0_zkp::prove::Prover::new(self.hal.as_ref(), TAPSET);
+            let mut prover =
+                risc0_zkp::prove::Prover::new_with_params(self.hal.as_ref(), TAPSET, self.params);
             prover.set_po2(program.po2);
             self.commit_ctrl(&mut prover, ctrl_key, &ctrl, Some(program));
         }
@@ -705,7 +737,11 @@ where
         let global = &witgen.global;
 
         let seal = scope!("prove", {
-            let mut prover = risc0_zkp::prove::Prover::new(self.hal.as_ref(), TAPSET);
+            let mut prover =
+                risc0_zkp::prove::Prover::new_with_params(self.hal.as_ref(), TAPSET, self.params);
+            if let Some(grinder) = current_pow_grinder() {
+                prover.set_pow_grinder(grinder);
+            }
             let hashfn = &self.hal.get_hash_suite().hashfn;
 
             let mix = scope!("main", {
@@ -713,7 +749,7 @@ where
                 // about the proof system and circuit.
                 prover
                     .iop()
-                    .commit(&hashfn.hash_elem_slice(&PROOF_SYSTEM_INFO.encode()));
+                    .commit(&hashfn.hash_elem_slice(&self.params.info.encode()));
                 prover
                     .iop()
                     .commit(&hashfn.hash_elem_slice(&CircuitImpl::CIRCUIT_INFO.encode()));
@@ -789,10 +825,19 @@ where
     H: Hal<Field = BabyBear, Elem = BabyBearElem, ExtElem = BabyBearExtElem>,
     C: CircuitHal<H> + CircuitWitnessGenerator<H>,
 {
+    /// A prover of the default protocol ([StarkParams::V1]); the GPU provers' constructor.
+    #[allow(dead_code)] // unused in CPU-only builds
     pub fn new(hal: Arc<H>, circuit_hal: Arc<C>) -> Self {
+        Self::new_with_params(hal, circuit_hal, StarkParams::V1)
+    }
+
+    /// A prover of the protocol `params` (its parameters other than [StarkParams::V1]'s need the
+    /// CPU HAL).
+    pub fn new_with_params(hal: Arc<H>, circuit_hal: Arc<C>, params: StarkParams) -> Self {
         Self {
             hal,
             circuit_hal,
+            params,
             cached_ctrl_group: RefCell::new(HashMap::new()),
             cached_ctrl_buffer: RefCell::new(HashMap::new()),
             cached_ctrl_code: RefCell::new(HashMap::new()),

@@ -18,6 +18,7 @@ use risc0_zkp::{
     core::{digest::Digest, hash::HashSuite},
     field::baby_bear::{BabyBear, BabyBearElem},
     hal::{self, Hal},
+    params::StarkParams,
     prove::poly_group::PolyGroup,
     ZK_CYCLES,
 };
@@ -73,20 +74,43 @@ impl Program {
     /// (e.g. lift_20 or join)
     pub fn compute_control_id(&self, hash_suite: HashSuite<BabyBear>) -> Result<Digest> {
         #[cfg(feature = "cuda")]
-        let digest =
-            self.compute_control_id_inner(&hal::cuda::CudaHal::new_from_hash_suite(hash_suite)?);
+        let digest = self.compute_control_id_inner(
+            &hal::cuda::CudaHal::new_from_hash_suite(hash_suite)?,
+            &StarkParams::V1,
+        );
 
         #[cfg(feature = "rocm")]
-        let digest =
-            self.compute_control_id_inner(&hal::hip::HipHal::new_from_hash_suite(hash_suite)?);
+        let digest = self.compute_control_id_inner(
+            &hal::hip::HipHal::new_from_hash_suite(hash_suite)?,
+            &StarkParams::V1,
+        );
 
         #[cfg(not(any(feature = "cuda", feature = "rocm")))]
-        let digest = self.compute_control_id_inner(&hal::cpu::CpuHal::new(hash_suite));
+        let digest =
+            self.compute_control_id_inner(&hal::cpu::CpuHal::new(hash_suite), &StarkParams::V1);
 
         Ok(digest)
     }
 
-    fn compute_control_id_inner(&self, hal: &impl Hal<Elem = BabyBearElem>) -> Digest {
+    /// [Self::compute_control_id] under the protocol `params`: the code group's Merkle root at
+    /// that protocol's LDE rate. Other protocols than [StarkParams::V1] prove on the CPU only,
+    /// so their control IDs are computed on the CPU HAL in every build.
+    pub fn compute_control_id_with_params(
+        &self,
+        hash_suite: HashSuite<BabyBear>,
+        params: &StarkParams,
+    ) -> Result<Digest> {
+        if *params == StarkParams::V1 {
+            return self.compute_control_id(hash_suite);
+        }
+        Ok(self.compute_control_id_inner(&hal::cpu::CpuHal::new(hash_suite), params))
+    }
+
+    fn compute_control_id_inner(
+        &self,
+        hal: &impl Hal<Elem = BabyBearElem>,
+        params: &StarkParams,
+    ) -> Digest {
         let cycles = 1 << self.po2;
 
         let mut code = vec![BabyBearElem::default(); cycles * self.code_size];
@@ -101,7 +125,15 @@ impl Program {
         hal.batch_interpolate_ntt(&coeffs, self.code_size);
         hal.zk_shift(&coeffs, self.code_size);
         // Make the poly-group & extract the root
-        let code_group = PolyGroup::new(hal, coeffs, self.code_size, cycles, "code");
+        let code_group = PolyGroup::new_with_params(
+            hal,
+            coeffs,
+            self.code_size,
+            cycles,
+            "code",
+            params.lde_inv_rate,
+            params.queries,
+        );
         let root = *code_group.merkle.root();
         tracing::trace!("Computed recursion code: {root:?}");
         root
