@@ -24,6 +24,9 @@ pub(crate) mod prove;
 #[cfg(test)]
 #[cfg(feature = "prove")]
 mod tests;
+#[cfg(test)]
+#[cfg(feature = "prove")]
+mod tests_keccak;
 
 // NOTE: merkle modules is next to receipts because it needs to be compiled for the zkVM, as part
 // of SuccinctReceipt, but is logically part of the recursion system.

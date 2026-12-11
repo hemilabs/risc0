@@ -70,6 +70,14 @@ use crate::{
 
 pub use self::ctrl_persist::{prewarm_p254_ctrl, P254Prewarm};
 
+/// Run `f` with deterministic ZK noise, keyed by the 256-bit `seed`, for the recursion proofs it
+/// makes on this thread, so a recorded proof can be replayed bit for bit (tests and fault
+/// injection). A receipt proved under it is zero knowledge only if `seed` is secret and
+/// uniformly random: never for a production proof.
+#[cfg(feature = "fault-injection")]
+pub fn with_noise_seed32<R>(seed: [u8; 32], f: impl FnOnce() -> R) -> R {
+    witgen::with_noise_seed32(seed, f)
+}
 pub use self::preflight::{InputStream, Preflight};
 pub use self::program::Program;
 

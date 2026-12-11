@@ -76,8 +76,13 @@ impl<F: Field> WriteIOP<F> {
             .rng
             .pow_state()
             .expect("a proof of work needs a hash suite with a PoW state (keccak-256)");
+        #[cfg(feature = "fault-injection")]
+        let accept_invalid = crate::fault::invalid_nonces_accepted();
+        #[cfg(not(feature = "fault-injection"))]
+        let accept_invalid = false;
         let nonce = match grinder.map(|g| g.grind(&state, bits, 0)) {
             Some(Some(n)) if keccak::pow_valid(&state, bits, n) => n,
+            Some(Some(n)) if accept_invalid && keccak::nonce_words(n).is_some() => n,
             Some(Some(n)) => {
                 tracing::warn!("PoW grinder returned an invalid nonce {n}; grinding on the CPU");
                 grind_cpu(&state, bits, 0)

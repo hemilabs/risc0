@@ -21,6 +21,8 @@ extern crate alloc;
 
 pub mod adapter;
 pub mod core;
+#[cfg(feature = "fault-injection")]
+pub mod fault;
 #[cfg(feature = "prove")]
 pub mod hal;
 pub mod layout;

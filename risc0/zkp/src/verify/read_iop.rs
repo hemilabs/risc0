@@ -96,7 +96,11 @@ impl<'a, F: Field> ReadIOP<'a, F> {
             .pow_state()
             .ok_or(VerificationError::InvalidHashSuite)?;
         let hash = keccak::pow_hash(&state, nonce);
-        if !keccak::pow_ok(&hash, bits) {
+        #[cfg(feature = "fault-injection")]
+        let ablated = crate::fault::pow_check_ablated(site);
+        #[cfg(not(feature = "fault-injection"))]
+        let ablated = false;
+        if !ablated && !keccak::pow_ok(&hash, bits) {
             return Err(VerificationError::InvalidProofOfWork { site });
         }
         self.rng.mix(&Digest::from(hash));
