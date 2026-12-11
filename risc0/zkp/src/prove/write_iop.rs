@@ -65,9 +65,9 @@ impl<F: Field> WriteIOP<F> {
     }
 
     /// A proof of work of `bits` bits (none if 0): search a nonce for the transcript state with
-    /// `grinder` (re-checked; [CpuPowGrinder] when it is `None`, returns nothing or returns an
-    /// invalid nonce), write it as the words `[hi, lo]` and mix its hash in. Needs a suite with
-    /// a PoW state (`"keccak-256"`). Returns the nonce.
+    /// `grinder` (re-checked; the CPU grinder [grind_cpu] when it is `None`, returns nothing or
+    /// returns an invalid nonce), write it as the words `[hi, lo]` and mix its hash in. Needs a
+    /// suite with a PoW state (`"keccak-256"`). Returns the nonce.
     pub fn pow(&mut self, bits: u32, grinder: Option<&dyn PowGrinder>) -> u64 {
         if bits == 0 {
             return 0;
