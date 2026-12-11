@@ -24,9 +24,21 @@ pub(crate) mod prove;
 #[cfg(test)]
 #[cfg(feature = "prove")]
 mod tests;
+// GPU builds refuse the `"keccak-256"` suite: only a CPU-only build proves the Keccak identity
+// stage. Its tests run there; CUDA, ROCm and Intel builds pin the refusal instead. A Metal build
+// chooses its recursion prover at run time, so it runs neither.
 #[cfg(test)]
 #[cfg(feature = "prove")]
+#[cfg(not(any(
+    feature = "cuda",
+    feature = "rocm",
+    feature = "intel",
+    feature = "metal"
+)))]
 mod tests_keccak;
+#[cfg(test)]
+#[cfg(any(feature = "cuda", feature = "rocm", feature = "intel"))]
+mod tests_keccak_gpu;
 
 // NOTE: merkle modules is next to receipts because it needs to be compiled for the zkVM, as part
 // of SuccinctReceipt, but is logically part of the recursion system.
