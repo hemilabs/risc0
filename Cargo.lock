@@ -7314,6 +7314,7 @@ dependencies = [
  "ff",
  "hex",
  "hex-literal",
+ "keccak",
  "metal",
  "ndarray",
  "parking_lot",

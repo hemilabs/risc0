@@ -15,6 +15,7 @@
 //! Traits to configure which cryptographic primitives the ZKP uses
 
 pub mod blake2b;
+pub mod keccak;
 pub mod poseidon2;
 #[cfg(feature = "prove")]
 pub mod poseidon_254;
@@ -70,6 +71,12 @@ pub trait Rng<F: Field>: Send {
 
     /// Get a cryptographically uniform extension field element
     fn random_ext_elem(&mut self) -> F::ExtElem;
+
+    /// The transcript state a proof of work binds, for suites that define one (only
+    /// `"keccak-256"`, see [keccak]); `None` for the others.
+    fn pow_state(&self) -> Option<[u8; 32]> {
+        None
+    }
 }
 
 /// Responsible for constructing new Rngs.
@@ -108,6 +115,7 @@ pub fn hash_suite_from_name(name: impl AsRef<str>) -> Option<HashSuite<BabyBear>
         "sha-256" => Some(sha::Sha256HashSuite::new_suite()),
         "poseidon2" => Some(poseidon2::Poseidon2HashSuite::new_suite()),
         "blake2b" => Some(blake2b::Blake2bCpuHashSuite::new_suite()),
+        keccak::KECCAK_SUITE_NAME => Some(keccak::KeccakHashSuite::new_suite()),
         #[cfg(feature = "prove")]
         "poseidon_254" => Some(poseidon_254::Poseidon254HashSuite::new_suite()),
         _ => None,
