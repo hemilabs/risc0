@@ -4868,6 +4868,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "keccak-identity-bench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bincode",
+ "risc0-zkp",
+ "risc0-zkvm",
+]
+
+[[package]]
 name = "kv-log-macro"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -32,6 +32,7 @@ members = [
   "risc0/zkvm/receipts",
   "rzup",
   "tools/hotbench",
+  "tools/keccak-identity-bench",
   "website/doc-test/main",
   "xtask",
 ]
