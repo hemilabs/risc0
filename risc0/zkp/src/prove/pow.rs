@@ -49,6 +49,12 @@ impl PowGrinder for CpuPowGrinder {
 /// Nonces per scan task.
 const CHUNK: u64 = 1 << 13;
 
+/// Nonces per task of a parallel grind, and tasks per pool thread in one of its waves: a wave
+/// (≈2M nonces on 16 threads, ≈20 ms) is long against the imbalance of its last tasks, and a hit
+/// costs at most the rest of its wave.
+const GRIND_CHUNK: u64 = 1 << 12;
+const WAVE_CHUNKS_PER_THREAD: u64 = 32;
+
 /// Searches up to this many bits run on the calling thread (sites A and B: ≈2⁸ hashes).
 const SERIAL_BITS: u32 = 16;
 
@@ -95,18 +101,18 @@ pub fn grind_cpu(state: &[u8; 32], bits: u32, start: u64) -> u64 {
 
 fn grind_parallel(state: &[u8; 32], bits: u32, mut n: u64) -> u64 {
     use rayon::prelude::*;
-    // A few chunks per pool thread, so every thread works near the front of the range.
-    let wave = 2 * rayon::current_num_threads() as u64;
+    // Waves of a few chunks per pool thread, so every thread works near the front of the range.
+    let wave = WAVE_CHUNKS_PER_THREAD * rayon::current_num_threads() as u64;
     loop {
         let hi = n >> 32;
         let end = (hi << 32) | P as u64;
-        let chunks = (end - n).div_ceil(CHUNK);
+        let chunks = (end - n).div_ceil(GRIND_CHUNK);
         let mut c0 = 0;
         while c0 < chunks {
             let c1 = (c0 + wave).min(chunks);
             let hit = (c0..c1).into_par_iter().find_map_first(|c| {
-                let a = n + c * CHUNK;
-                scan(state, a, CHUNK.min(end - a), bits)
+                let a = n + c * GRIND_CHUNK;
+                scan(state, a, GRIND_CHUNK.min(end - a), bits)
             });
             if let Some(hit) = hit {
                 return hit;
