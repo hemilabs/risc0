@@ -26,15 +26,17 @@ use risc0_binfmt::{read_sha_halfs, tagged_struct, Digestible};
 use risc0_circuit_keccak::KECCAK_CONTROL_ROOT;
 use risc0_circuit_recursion::{
     control_id::{ALLOWED_CONTROL_ROOT, MIN_LIFT_PO2, POSEIDON2_CONTROL_IDS, SHA256_CONTROL_IDS},
+    control_id_keccak256::KECCAK_IDENTITY_CONTROL_ROOT,
     CircuitImpl, CIRCUIT,
 };
 use risc0_core::field::baby_bear::BabyBearElem;
 use risc0_zkp::{
-    adapter::{CircuitInfo, ProtocolInfo, PROOF_SYSTEM_INFO},
+    adapter::{CircuitInfo, ProtocolInfo, K1_PROOF_SYSTEM_INFO, PROOF_SYSTEM_INFO},
     core::{
         digest::Digest,
-        hash::{hash_suite_from_name, sha::Sha256},
+        hash::{hash_suite_from_name, keccak::KECCAK_SUITE_NAME, sha::Sha256},
     },
+    params::StarkParams,
     verify::VerificationError,
 };
 use serde::{Deserialize, Serialize};
@@ -120,14 +122,24 @@ impl<Claim> SuccinctReceipt<Claim> {
         }
 
         // Check that the proof system and circuit info strings match what is implemented by this
-        // function. Info strings are used a version identifiers, and this verify implementation
-        // supports exactly one proof systema and circuit version at a time.
-        if params.proof_system_info != PROOF_SYSTEM_INFO {
-            return Err(VerificationError::ProofSystemInfoMismatch {
-                expected: PROOF_SYSTEM_INFO,
-                received: params.proof_system_info,
-            });
-        }
+        // function. Info strings are used a version identifiers. This verify implementation
+        // supports two proof systems: the default one, and k1 for the Keccak identity stage,
+        // whose receipts use the "keccak-256" suite and no other receipt does. Every STARK
+        // parameter comes from the context's info string, never from the receipt (whose
+        // verifier parameters digest must equal the context's, above).
+        let stark_params = match StarkParams::for_info(&params.proof_system_info) {
+            Some(p) if (*p == StarkParams::K1) == (self.hashfn == KECCAK_SUITE_NAME) => p,
+            _ => {
+                return Err(VerificationError::ProofSystemInfoMismatch {
+                    expected: if self.hashfn == KECCAK_SUITE_NAME {
+                        K1_PROOF_SYSTEM_INFO
+                    } else {
+                        PROOF_SYSTEM_INFO
+                    },
+                    received: params.proof_system_info,
+                })
+            }
+        };
         if params.circuit_info != CircuitImpl::CIRCUIT_INFO {
             return Err(VerificationError::CircuitInfoMismatch {
                 expected: CircuitImpl::CIRCUIT_INFO,
@@ -163,7 +175,13 @@ impl<Claim> SuccinctReceipt<Claim> {
 
         // Verify the receipt itself is correct, and therefore the encoded globals are
         // reliable.
-        risc0_zkp::verify::verify(&CIRCUIT, suite, &self.seal, check_code)?;
+        risc0_zkp::verify::verify_with_params(
+            stark_params,
+            &CIRCUIT,
+            suite,
+            &self.seal,
+            check_code,
+        )?;
 
         // Extract the globals from the seal
         let output_elems: &[BabyBearElem] =
@@ -359,6 +377,18 @@ impl SuccinctReceiptVerifierParameters {
     #[stability::unstable]
     pub fn all_po2s() -> Self {
         Self::from_max_po2(risc0_zkp::MAX_CYCLES_PO2)
+    }
+
+    /// Construct verifier parameters that will accept the Keccak identity stage's receipts
+    /// (`recursion::identity_keccak`): `identity.zkr` proved with the `"keccak-256"` suite
+    /// under `RISC0_STARK:k1__`, re-proving a succinct receipt of the default control root.
+    pub fn keccak_identity() -> Self {
+        Self {
+            control_root: KECCAK_IDENTITY_CONTROL_ROOT,
+            inner_control_root: Some(ALLOWED_CONTROL_ROOT),
+            proof_system_info: K1_PROOF_SYSTEM_INFO,
+            circuit_info: CircuitImpl::CIRCUIT_INFO,
+        }
     }
 
     /// Construct verifier parameters that will accept lifted keccak receipts.

@@ -26,7 +26,8 @@ static VERBOSE: LazyLock<bool> = LazyLock::new(|| std::env::var("RISC0_VERBOSE")
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use risc0_binfmt::read_sha_halfs;
 use risc0_circuit_recursion::{
-    control_id::BN254_IDENTITY_CONTROL_ID,
+    control_id::{ALLOWED_CONTROL_ROOT, BN254_IDENTITY_CONTROL_ID},
+    control_id_keccak256::{KECCAK_IDENTITY_CONTROL_ID, KECCAK_IDENTITY_CONTROL_ROOT},
     prove::{DigestKind, RecursionReceipt},
     CircuitImpl,
 };
@@ -38,6 +39,7 @@ use risc0_zkp::{
         hash::{hash_suite_from_name, poseidon2::Poseidon2HashSuite},
     },
     field::baby_bear::BabyBearElem,
+    prove::pow::PowGrinder,
     verify::ReadIOP,
 };
 
@@ -417,6 +419,82 @@ pub fn identity_p254(
     })
 }
 
+/// Bytes of a Keccak identity stage seal (15,308 fixed + 17 queries × 4,428).
+pub const KECCAK_IDENTITY_SEAL_BYTES: usize = 90_584;
+
+/// Re-prove a Poseidon2 succinct receipt of the default control root with the Keccak identity
+/// stage: `identity.zkr` at po2 17 under the `"keccak-256"` suite and `RISC0_STARK:k1__`
+/// (rate 1/16, 17 queries, a 32-bit query proof of work, FRI arities 16, 16, 8), on the CPU. The
+/// claim is unchanged; the receipt verifies under [crate::VerifierContext::keccak_identity].
+/// The query proof of work is ground on the CPU ([identity_keccak_with_grinder] takes another
+/// grinder).
+pub fn identity_keccak(
+    inner: &SuccinctReceipt<ReceiptClaim>,
+) -> Result<SuccinctReceipt<ReceiptClaim>> {
+    identity_keccak_with_grinder(inner, None)
+}
+
+/// [identity_keccak], with the query proof of work searched by `grinder` (re-checked; the CPU
+/// grinder runs when it returns nothing or an invalid nonce).
+pub fn identity_keccak_with_grinder(
+    inner: &SuccinctReceipt<ReceiptClaim>,
+    grinder: Option<Arc<dyn PowGrinder>>,
+) -> Result<SuccinctReceipt<ReceiptClaim>> {
+    tracing::debug!("identity_keccak");
+    ensure!(
+        inner.control_root()? == ALLOWED_CONTROL_ROOT,
+        "identity_keccak re-proves only receipts of the default control root"
+    );
+
+    let opts = ProverOpts::succinct()
+        .with_hashfn("keccak-256".to_string())
+        .with_control_ids(vec![KECCAK_IDENTITY_CONTROL_ID]);
+    let mut prover = Prover::new_identity(inner, opts)?;
+    if let Some(grinder) = grinder {
+        prover.set_pow_grinder(grinder);
+    }
+    let receipt = prover.prover.run()?;
+    let claim =
+        MaybePruned::Value(ReceiptClaim::decode(&mut receipt.out_stream())?).merge(&inner.claim)?;
+
+    // Include an inclusion proof for control_id to allow verification against a root.
+    let hashfn = prover.opts.hash_suite()?.hashfn;
+    let control_inclusion_proof = prover.control_inclusion_proof()?;
+    let control_root = control_inclusion_proof.root(&prover.control_id, hashfn.as_ref());
+    ensure!(
+        control_root == KECCAK_IDENTITY_CONTROL_ROOT,
+        "Keccak identity control root mismatch"
+    );
+    let params = SuccinctReceiptVerifierParameters::keccak_identity();
+
+    Ok(SuccinctReceipt {
+        seal: receipt.seal,
+        hashfn: prover.opts.hashfn.clone(),
+        control_id: prover.control_id,
+        control_inclusion_proof,
+        claim,
+        verifier_parameters: params.digest(),
+    })
+}
+
+/// The seal of a Keccak identity stage receipt as bytes (its words, little-endian), the form an
+/// on-chain verifier reads: [KECCAK_IDENTITY_SEAL_BYTES] bytes. Fails for any other receipt.
+pub fn keccak_seal_bytes<Claim>(receipt: &SuccinctReceipt<Claim>) -> Result<Vec<u8>> {
+    ensure!(
+        receipt.hashfn == "keccak-256"
+            && receipt.verifier_parameters
+                == SuccinctReceiptVerifierParameters::keccak_identity().digest(),
+        "not a Keccak identity stage receipt"
+    );
+    let bytes = receipt.get_seal_bytes();
+    ensure!(
+        bytes.len() == KECCAK_IDENTITY_SEAL_BYTES,
+        "Keccak identity seal of {} bytes, expected {KECCAK_IDENTITY_SEAL_BYTES}",
+        bytes.len()
+    );
+    Ok(bytes)
+}
+
 /// Prove the specified program identified by the `control_id` using the specified `input`.
 pub fn prove_zkr(
     program: Program,
@@ -645,6 +723,12 @@ impl Prover {
     /// Returns the control id of the recursion VM program being proven.
     pub fn control_id(&self) -> &Digest {
         &self.control_id
+    }
+
+    /// Search the query proof of work of a protocol that has one (the Keccak identity stage)
+    /// with `grinder` instead of the CPU grinder; its nonce is re-checked.
+    pub fn set_pow_grinder(&mut self, grinder: Arc<dyn PowGrinder>) {
+        self.prover.set_pow_grinder(grinder);
     }
 
     /// Returns a Merkle inclusion proof of this prover's control ID in the set of allowed IDs.

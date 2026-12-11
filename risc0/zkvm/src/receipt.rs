@@ -30,7 +30,10 @@ use risc0_zkp::{
     core::{
         digest::Digest,
         hash::{
-            blake2b::Blake2bCpuHashSuite, poseidon2::Poseidon2HashSuite, sha::Sha256HashSuite,
+            blake2b::Blake2bCpuHashSuite,
+            keccak::{KeccakHashSuite, KECCAK_SUITE_NAME},
+            poseidon2::Poseidon2HashSuite,
+            sha::Sha256HashSuite,
             HashSuite,
         },
     },
@@ -941,6 +944,19 @@ impl VerifierContext {
             ("poseidon2".into(), Poseidon2HashSuite::new_suite()),
             ("sha-256".into(), Sha256HashSuite::new_suite()),
         ])
+    }
+
+    /// The default context, also holding the `"keccak-256"` suite, whose succinct receipts are
+    /// the Keccak identity stage's ([SuccinctReceiptVerifierParameters::keccak_identity]). The
+    /// default context rejects those receipts, and this one rejects every other succinct receipt.
+    pub fn keccak_identity() -> Self {
+        let mut suites = Self::default_hash_suites();
+        suites.insert(KECCAK_SUITE_NAME.into(), KeccakHashSuite::new_suite());
+        Self {
+            suites,
+            succinct_verifier_parameters: Some(SuccinctReceiptVerifierParameters::keccak_identity()),
+            ..Self::default()
+        }
     }
 
     /// Construct a verifier context that will accept receipts with control any of the default

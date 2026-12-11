@@ -30,13 +30,20 @@ mod tests;
 #[cfg(feature = "prove")]
 pub use crate::receipt::merkle::{MerkleGroup, MerkleProof};
 pub use risc0_circuit_recursion::control_id::{ALLOWED_CONTROL_IDS, ALLOWED_CONTROL_ROOT};
+pub use risc0_circuit_recursion::control_id_keccak256::{
+    KECCAK_IDENTITY_CONTROL_ID, KECCAK_IDENTITY_CONTROL_ROOT, KECCAK_IDENTITY_PO2,
+};
 
 #[cfg(test)]
 #[cfg(feature = "prove")]
 pub use self::prove::test_zkr;
 #[cfg(feature = "prove")]
 pub use self::prove::{
-    identity_p254, join, join_with_opts, lift, lift_with_opts, resolve, Prover, RECURSION_PO2,
+    identity_keccak, identity_keccak_with_grinder, identity_p254, join, join_with_opts,
+    keccak_seal_bytes, lift, lift_with_opts, resolve, Prover, KECCAK_IDENTITY_SEAL_BYTES,
+    RECURSION_PO2,
 };
 #[cfg(feature = "prove")]
 pub use risc0_circuit_recursion::prove::Program;
+#[cfg(feature = "prove")]
+pub use risc0_zkp::prove::pow::{CpuPowGrinder, PowGrinder};
