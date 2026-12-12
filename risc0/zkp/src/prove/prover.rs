@@ -60,6 +60,7 @@ pub struct Prover<'a, H: Hal> {
     po2: usize,
     params: StarkParams,
     grinder: Option<Arc<dyn PowGrinder>>,
+    query_pow_start: u64,
 }
 
 /// Holds the state needed to complete a deferred finalize (after eval_check
@@ -72,6 +73,7 @@ pub struct DeferredFinalize<H: Hal> {
     po2: usize,
     params: StarkParams,
     grinder: Option<Arc<dyn PowGrinder>>,
+    query_pow_start: u64,
     check_poly: H::Buffer<H::Elem>,
     ft0: std::time::Instant,
     /// GPU buffers that must stay alive until eval_check completes (e.g., globals
@@ -160,6 +162,7 @@ impl<'a, H: Hal> Prover<'a, H> {
             po2: usize::MAX,
             params,
             grinder: None,
+            query_pow_start: 0,
         }
     }
 
@@ -172,6 +175,14 @@ impl<'a, H: Hal> Prover<'a, H> {
     /// default CPU grinder. Sites A and B always grind on the CPU.
     pub fn set_pow_grinder(&mut self, grinder: Arc<dyn PowGrinder>) {
         self.grinder = Some(grinder);
+    }
+
+    /// Start the query proof-of-work search at nonce `start` (in nonce order, wrapping mod P in
+    /// the high word) instead of 0, the default: the grinder, or the CPU fallback, returns the
+    /// first valid nonce from there, so another start gives another valid nonce and other query
+    /// positions. Sites A and B always search from 0.
+    pub fn set_query_pow_start(&mut self, start: u64) {
+        self.query_pow_start = start;
     }
 
     /// Accesses the prover's IOP to commit or read random data.
@@ -498,6 +509,7 @@ impl<'a, H: Hal> Prover<'a, H> {
             po2: self.po2,
             params: self.params,
             grinder: self.grinder,
+            query_pow_start: self.query_pow_start,
             check_poly,
             ft0,
             keep_alive: Vec::new(),
@@ -577,7 +589,7 @@ impl<H: Hal> DeferredFinalize<H> {
         check_group.merkle.commit(&mut self.iop);
         tracing::debug!("checkGroup: {}", check_group.merkle.root());
         // Proof-of-work site A: after the check root, before z.
-        self.iop.pow(self.params.site_a_pow_bits, None);
+        self.iop.pow(self.params.site_a_pow_bits, None, 0);
         let t_check_commit = ft.elapsed();
 
         // Now pick a value for Z, which is used as the DEEP-ALI query point.
@@ -745,7 +757,7 @@ impl<H: Hal> DeferredFinalize<H> {
             self.iop.commit(&hash_u);
             // Proof-of-work site B: after the commit of the DEEP evaluations, before the DEEP
             // batching mix.
-            self.iop.pow(self.params.site_b_pow_bits, None);
+            self.iop.pow(self.params.site_b_pow_bits, None, 0);
             _eu_t_iop_c = _ct.elapsed();
             // Set the mix value, which is used for FRI batching.
         });
@@ -975,6 +987,7 @@ impl<H: Hal> DeferredFinalize<H> {
                 &final_poly_coeffs,
                 &self.params,
                 self.grinder.as_deref(),
+                self.query_pow_start,
                 |indices: &[usize]| -> TreeOpenings<H::Elem> {
                     let mut groups = groups_cell.borrow_mut();
                     let mut trees: TreeOpenings<H::Elem> = Vec::new();
@@ -1006,6 +1019,7 @@ impl<H: Hal> DeferredFinalize<H> {
                 &final_poly_coeffs,
                 &self.params,
                 self.grinder.as_deref(),
+                self.query_pow_start,
                 |indices: &[usize]| -> TreeOpenings<H::Elem> {
                     let mut jobs: Vec<(&MerkleTreeProver<H>, &[usize])> = self
                         .groups

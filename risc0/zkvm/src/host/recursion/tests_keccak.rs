@@ -35,8 +35,9 @@ use risc0_zkp::{
 };
 
 use super::{
-    identity_keccak, identity_keccak_with_grinder, keccak_seal_bytes, MerkleGroup,
-    KECCAK_IDENTITY_CONTROL_ID, KECCAK_IDENTITY_CONTROL_ROOT, KECCAK_IDENTITY_SEAL_BYTES,
+    identity_keccak, identity_keccak_with_grinder, identity_keccak_with_pow_start,
+    keccak_seal_bytes, MerkleGroup, KECCAK_IDENTITY_CONTROL_ID, KECCAK_IDENTITY_CONTROL_ROOT,
+    KECCAK_IDENTITY_SEAL_BYTES,
 };
 use crate::{
     sha::Digestible, ReceiptClaim, SuccinctReceipt, SuccinctReceiptVerifierParameters,
@@ -56,6 +57,11 @@ const QUERY_NONCE: u64 = 5_879_238_445;
 /// A nonce of [INNER] under [NOISE_SEED] with 31 leading zero bits but not 32 (`I-POW-R`).
 const QUERY_NONCE_31: u64 = 233_704_741;
 
+/// Another query PoW start for the same proof, and the first valid nonce from it (what the CPU
+/// grinder returns from there; `record_query_nonce_from_start` grinds it again).
+const QUERY_POW_START_2: u64 = QUERY_NONCE + 1;
+const QUERY_NONCE_2: u64 = 9_529_537_200;
+
 /// SHA-256 of the replayed seal (its LE bytes).
 const SEAL_SHA256: &str = "53be86613b2f58c6c811f842c2e8fc3ca3b67e8a45a6fc279694a0b04e9a1cdc";
 
@@ -67,14 +73,17 @@ const NONCE_B: usize = 3_183;
 const NONCE_QUERY: usize = 3_825;
 
 /// A grinder that returns a recorded nonce, checking it is valid for `bits` (or, with
-/// `require_valid` off, that it is valid for `bits - 1` but not for `bits`).
+/// `require_valid` off, that it is valid for `bits - 1` but not for `bits`) and that the prover
+/// asked from `start`.
 struct Recorded {
     nonce: u64,
     require_valid: bool,
+    start: u64,
 }
 
 impl PowGrinder for Recorded {
-    fn grind(&self, state: &[u8; 32], bits: u32, _start: u64) -> Option<u64> {
+    fn grind(&self, state: &[u8; 32], bits: u32, start: u64) -> Option<u64> {
+        assert_eq!(start, self.start, "query PoW start");
         assert_eq!(
             pow_valid(state, bits, self.nonce),
             self.require_valid,
@@ -94,6 +103,7 @@ fn prove_replayed(nonce: u64, require_valid: bool) -> SuccinctReceipt<ReceiptCla
     let grinder = Arc::new(Recorded {
         nonce,
         require_valid,
+        start: 0,
     });
     with_noise_seed32(NOISE_SEED, || {
         identity_keccak_with_grinder(&inner(), Some(grinder)).unwrap()
@@ -311,6 +321,68 @@ fn test_identity_keccak_rejects_31_bit_query_nonce() {
     fault::with_pow_check_ablated("A", || {
         receipt.verify_integrity_with_context(&ctx).unwrap_err();
     });
+}
+
+/// Another query PoW start (`Prover::set_query_pow_start`) gives another valid nonce, other
+/// positions and another seal of the same claim; the default start 0 gives the replayed seal
+/// (`test_recursion_identity_keccak`).
+#[test]
+fn test_identity_keccak_query_pow_start() {
+    let grinder = Arc::new(Recorded {
+        nonce: QUERY_NONCE_2,
+        require_valid: true,
+        start: QUERY_POW_START_2,
+    });
+    let receipt = with_noise_seed32(NOISE_SEED, || {
+        identity_keccak_with_pow_start(&inner(), Some(grinder), QUERY_POW_START_2).unwrap()
+    });
+    let honest = &REPLAYED.seal;
+    let seal = &receipt.seal;
+    assert_eq!(seal.len(), honest.len());
+    let nonce = ((seal[NONCE_QUERY] as u64) << 32) | seal[NONCE_QUERY + 1] as u64;
+    assert_eq!(nonce, QUERY_NONCE_2);
+    assert!(QUERY_NONCE_2 > QUERY_NONCE);
+    // Everything before the query nonce is the replayed seal's; the queries open other rows.
+    assert_eq!(seal[..NONCE_QUERY], honest[..NONCE_QUERY]);
+    let differing = (0..17)
+        .filter(|q| {
+            let r = FIXED_WORDS + q * QUERY_WORDS..FIXED_WORDS + (q + 1) * QUERY_WORDS;
+            seal[r.clone()] != honest[r]
+        })
+        .count();
+    println!("start {QUERY_POW_START_2}: nonce {nonce}, {differing} of 17 queries differ");
+    assert!(differing >= 16);
+    receipt
+        .verify_integrity_with_context(&VerifierContext::keccak_identity())
+        .unwrap();
+    assert_eq!(receipt.claim.digest(), REPLAYED.claim.digest());
+}
+
+/// Records [QUERY_NONCE_2]: the first valid query nonce from [QUERY_POW_START_2] for the
+/// replayed proof, from the CPU grinder.
+#[test]
+#[ignore = "searches about 2^32 nonces on the CPU"]
+fn record_query_nonce_from_start() {
+    #[derive(Default)]
+    struct Recorder(Mutex<Option<u64>>);
+    impl PowGrinder for Recorder {
+        fn grind(&self, state: &[u8; 32], bits: u32, start: u64) -> Option<u64> {
+            assert_eq!(start, QUERY_POW_START_2);
+            let n = grind_cpu(state, bits, start);
+            *self.0.lock().unwrap() = Some(n);
+            Some(n)
+        }
+    }
+    let recorder = Arc::new(Recorder::default());
+    let t0 = std::time::Instant::now();
+    with_noise_seed32(NOISE_SEED, || {
+        identity_keccak_with_pow_start(&inner(), Some(recorder.clone()), QUERY_POW_START_2).unwrap()
+    });
+    let n = recorder.0.lock().unwrap().unwrap();
+    println!(
+        "QUERY_NONCE_2 = {n} from start {QUERY_POW_START_2} ({:.1} s)",
+        t0.elapsed().as_secs_f64()
+    );
 }
 
 /// A fresh proof: OS noise, the 2^32 query search on the CPU grinder.

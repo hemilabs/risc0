@@ -281,6 +281,8 @@ pub struct Prover {
     stream: Option<Arc<InputStream>>,
     /// The query proof-of-work search, for protocols with one ([Self::set_pow_grinder]).
     pow_grinder: Option<Arc<dyn PowGrinder>>,
+    /// Where that search starts ([Self::set_query_pow_start]).
+    query_pow_start: u64,
 }
 
 thread_local! {
@@ -288,13 +290,15 @@ thread_local! {
     static PROVER_CACHE: RefCell<HashMap<String, Box<dyn RecursionProver>>> =
         RefCell::new(HashMap::new());
 
-    /// The grinder of the [Prover::run] in progress on this thread, for the cached prover's
-    /// `prove` (whose signature the GPU provers share) to hand to the STARK prover.
-    static POW_GRINDER: RefCell<Option<Arc<dyn PowGrinder>>> = const { RefCell::new(None) };
+    /// The grinder and query PoW start of the [Prover::run] in progress on this thread, for the
+    /// cached prover's `prove` (whose signature the GPU provers share) to hand to the STARK
+    /// prover.
+    static POW_GRINDER: RefCell<(Option<Arc<dyn PowGrinder>>, u64)> =
+        const { RefCell::new((None, 0)) };
 }
 
-/// The grinder [Prover::run] set for the proof running on this thread, if any.
-fn current_pow_grinder() -> Option<Arc<dyn PowGrinder>> {
+/// The grinder and query PoW start [Prover::run] set for the proof running on this thread.
+fn current_pow_grinder() -> (Option<Arc<dyn PowGrinder>>, u64) {
     POW_GRINDER.with(|g| g.borrow().clone())
 }
 
@@ -317,6 +321,7 @@ impl Prover {
             prepared_preflight: None,
             stream: None,
             pow_grinder: None,
+            query_pow_start: 0,
         }
     }
 
@@ -325,6 +330,13 @@ impl Prover {
     /// on the CPU when it is missing or wrong. Without this the CPU grinder runs.
     pub fn set_pow_grinder(&mut self, grinder: Arc<dyn PowGrinder>) {
         self.pow_grinder = Some(grinder);
+    }
+
+    /// Start that query proof-of-work search at nonce `start` instead of 0 (in nonce order,
+    /// wrapping mod P in the high word): another start gives another valid nonce and other query
+    /// positions (App. B.5's card blocks, App. E.2's re-grind, App. F.3's `I-DUP`).
+    pub fn set_query_pow_start(&mut self, start: u64) {
+        self.query_pow_start = start;
     }
 
     /// Words added from now on via the returned stream (not `add_input`) reach a running
@@ -550,13 +562,15 @@ impl Prover {
         // Take input instead of cloning to avoid copying ~4-8MB of seal data per call.
         let input = std::mem::take(&mut self.input);
         let preflight = self.prepared_preflight.take();
-        struct RestoreGrinder(Option<Arc<dyn PowGrinder>>);
+        struct RestoreGrinder((Option<Arc<dyn PowGrinder>>, u64));
         impl Drop for RestoreGrinder {
             fn drop(&mut self) {
-                POW_GRINDER.with(|g| *g.borrow_mut() = self.0.take());
+                POW_GRINDER.with(|g| *g.borrow_mut() = (self.0 .0.take(), self.0 .1));
             }
         }
-        let _restore = RestoreGrinder(POW_GRINDER.with(|g| g.replace(self.pow_grinder.clone())));
+        let _restore = RestoreGrinder(
+            POW_GRINDER.with(|g| g.replace((self.pow_grinder.clone(), self.query_pow_start))),
+        );
         PROVER_CACHE.with(|cache| {
             let mut cache = cache.borrow_mut();
             if !cache.contains_key(&hashfn) {
@@ -747,9 +761,11 @@ where
         let seal = scope!("prove", {
             let mut prover =
                 risc0_zkp::prove::Prover::new_with_params(self.hal.as_ref(), TAPSET, self.params);
-            if let Some(grinder) = current_pow_grinder() {
+            let (grinder, query_pow_start) = current_pow_grinder();
+            if let Some(grinder) = grinder {
                 prover.set_pow_grinder(grinder);
             }
+            prover.set_query_pow_start(query_pow_start);
             let hashfn = &self.hal.get_hash_suite().hashfn;
 
             let mix = scope!("main", {

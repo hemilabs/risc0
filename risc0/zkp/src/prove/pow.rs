@@ -16,12 +16,13 @@
 //!
 //! A nonce `n = hi·2³² + lo` is valid for transcript state `s` and `bits` when both words are
 //! below P and the first `bits` bits of `keccak256(0x04 ‖ s ‖ BE64(n))` are zero
-//! ([crate::core::hash::keccak::pow_valid]). Nonces are searched in increasing order of `n`,
-//! skipping every `lo ≥ P`.
+//! ([crate::core::hash::keccak::pow_valid]). Nonces are searched in increasing order of `n`
+//! from a start, skipping every `lo ≥ P` and wrapping from the last high word (P − 1) to 0.
 //!
-//! The query site's search goes to a caller-supplied [PowGrinder] (for example a GPU kernel);
-//! the prover re-checks its nonce and falls back to [CpuPowGrinder] when it is missing or wrong.
-//! Sites A and B (8 bits) always use [grind_cpu].
+//! The query site's search goes to a caller-supplied [PowGrinder] (for example a GPU kernel),
+//! from a start the caller chooses (`Prover::set_query_pow_start`, 0 by default); the prover
+//! re-checks its nonce and falls back to [CpuPowGrinder] from the same start when it is missing
+//! or wrong. Sites A and B (8 bits) always use [grind_cpu] from 0.
 
 use risc0_core::field::baby_bear::P;
 
@@ -30,13 +31,13 @@ use crate::core::hash::keccak::{pow_ok, pow_valid, TAG_POW};
 /// A proof-of-work search. Implementations may run anywhere (a GPU, another process); the prover
 /// re-checks what they return.
 pub trait PowGrinder: Send + Sync {
-    /// A valid nonce for state `state` and `bits` bits at or after `start` (in nonce order), or
-    /// `None` to let the prover search on its CPU.
+    /// A valid nonce for state `state` and `bits` bits at or after `start` (in nonce order,
+    /// wrapping mod P in the high word), or `None` to let the prover search on its CPU.
     fn grind(&self, state: &[u8; 32], bits: u32, start: u64) -> Option<u64>;
 }
 
-/// The default grinder: [grind_cpu] on the rayon pool. It returns the smallest valid nonce at
-/// or after `start`, whatever the thread count.
+/// The default grinder: [grind_cpu] on the rayon pool. It returns the first valid nonce at or
+/// after `start`, whatever the thread count.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CpuPowGrinder;
 
@@ -67,23 +68,39 @@ fn first_valid_at_or_after(n: u64) -> u64 {
     }
 }
 
-/// The smallest valid nonce at or after `start` (see the module docs). Searches of more than 16
-/// bits run on the rayon pool in waves of chunks; within a wave the lowest chunk's first hit
-/// wins (never a first-match parallel search), so the result does not depend on the thread
-/// count. Every hit is re-checked with the scalar Keccak.
+/// Where a search from `start` begins: its high word taken mod P, then the first nonce at or
+/// after it whose low word is below P (wrapping past the last high word to 0).
+fn search_start(start: u64) -> u64 {
+    let n = ((start >> 32) % P as u64) << 32 | (start & 0xffff_ffff);
+    first_valid_at_or_after(n) % ((P as u64) << 32)
+}
+
+/// The high word after `hi`, wrapping at P (the nonce space is `hi, lo < P`).
+fn next_hi(hi: u64) -> u64 {
+    (hi + 1) % P as u64
+}
+
+/// The first valid nonce at or after `start` in nonce order (see the module docs), wrapping from
+/// the last high word (P − 1) to 0; `start`'s high word is taken mod P. From a start below
+/// (P − 1)·2³², as every caller's but a wrapping one, that is the smallest valid nonce at or
+/// after `start`. Searches of more than 16 bits run on the rayon pool in waves of chunks; within
+/// a wave the lowest chunk's first hit wins (never a first-match parallel search), so the result
+/// does not depend on the thread count. Every hit is re-checked with the scalar Keccak.
 pub fn grind_cpu(state: &[u8; 32], bits: u32, start: u64) -> u64 {
     assert!(bits <= 64);
     let t0 = std::time::Instant::now();
-    let mut n = first_valid_at_or_after(start);
-    assert!(n >> 32 < P as u64, "nonce space exhausted");
+    let mut n = search_start(start);
     let found = if bits <= SERIAL_BITS {
+        let mut words = 0u64;
         loop {
             let hi = n >> 32;
             let end = (hi << 32) | P as u64;
             if let Some(hit) = scan(state, n, end - n, bits) {
                 break hit;
             }
-            n = (hi + 1) << 32;
+            words += 1;
+            assert!(words <= P as u64, "no valid nonce in the nonce space");
+            n = next_hi(hi) << 32;
         }
     } else {
         grind_parallel(state, bits, n)
@@ -103,6 +120,7 @@ fn grind_parallel(state: &[u8; 32], bits: u32, mut n: u64) -> u64 {
     use rayon::prelude::*;
     // Waves of a few chunks per pool thread, so every thread works near the front of the range.
     let wave = WAVE_CHUNKS_PER_THREAD * rayon::current_num_threads() as u64;
+    let mut words = 0u64;
     loop {
         let hi = n >> 32;
         let end = (hi << 32) | P as u64;
@@ -119,7 +137,9 @@ fn grind_parallel(state: &[u8; 32], bits: u32, mut n: u64) -> u64 {
             }
             c0 = c1;
         }
-        n = (hi + 1) << 32;
+        words += 1;
+        assert!(words <= P as u64, "no valid nonce in the nonce space");
+        n = next_hi(hi) << 32;
     }
 }
 
@@ -294,11 +314,14 @@ mod tests {
     use super::*;
     use crate::core::hash::keccak::keccak256;
 
-    /// One nonce at a time from `start` (the reference for the grinders).
+    /// One nonce at a time from `start` (the reference for the grinders), wrapping at hi = P.
     fn reference(state: &[u8; 32], bits: u32, start: u64) -> u64 {
         let mut n = start;
         loop {
             n = first_valid_at_or_after(n);
+            if n >> 32 >= P as u64 {
+                n = 0;
+            }
             if pow_valid(state, bits, n) {
                 return n;
             }
@@ -321,10 +344,7 @@ mod tests {
             ] {
                 let want = reference(&s, bits, start);
                 assert_eq!(grind_cpu(&s, bits, start), want, "k {k} start {start}");
-                assert_eq!(
-                    grind_parallel(&s, bits, first_valid_at_or_after(start)),
-                    want
-                );
+                assert_eq!(grind_parallel(&s, bits, search_start(start)), want);
                 assert!(scan_scalar(&s, want, 1, bits).is_some());
             }
         }
@@ -338,6 +358,29 @@ mod tests {
         assert_eq!(grind_cpu(&s, 16, 0), 39259);
         assert_eq!(grind_parallel(&s, 16, 0), 39259);
         assert_eq!(grind_cpu(&s, 8, (5 << 32) | (P as u64 - 1)), 25769804008);
+    }
+
+    /// A search from the last high word wraps to high word 0, and a start's high word is taken
+    /// mod P (App. B.5's and E.2's starts wrap mod P).
+    #[test]
+    fn grinders_wrap_at_the_last_high_word() {
+        let p = P as u64;
+        for k in 0..16u32 {
+            let s = keccak256(&(k + 1000).to_le_bytes());
+            let bits = 10;
+            let start = ((p - 1) << 32) | (p - 1 - k as u64);
+            let want = reference(&s, bits, start);
+            assert_eq!(grind_cpu(&s, bits, start), want, "k {k}");
+            assert_eq!(grind_parallel(&s, bits, search_start(start)), want, "k {k}");
+            if (0..=k as u64).all(|d| !pow_valid(&s, bits, start + d)) {
+                assert_eq!(want >> 32, 0, "k {k}: {want} did not wrap");
+            }
+            // hi = P + 3 is hi = 3.
+            assert_eq!(
+                grind_cpu(&s, bits, (p + 3) << 32),
+                grind_cpu(&s, bits, 3 << 32)
+            );
+        }
     }
 
     #[test]

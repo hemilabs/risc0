@@ -64,11 +64,12 @@ impl<F: Field> WriteIOP<F> {
         self.rng.mix(message);
     }
 
-    /// A proof of work of `bits` bits (none if 0): search a nonce for the transcript state with
-    /// `grinder` (re-checked; the CPU grinder [grind_cpu] when it is `None`, returns nothing or
-    /// returns an invalid nonce), write it as the words `[hi, lo]` and mix its hash in. Needs a
-    /// suite with a PoW state (`"keccak-256"`). Returns the nonce.
-    pub fn pow(&mut self, bits: u32, grinder: Option<&dyn PowGrinder>) -> u64 {
+    /// A proof of work of `bits` bits (none if 0): search a nonce for the transcript state from
+    /// `start` with `grinder` (re-checked; the CPU grinder [grind_cpu], from the same start, when
+    /// it is `None`, returns nothing or returns an invalid nonce), write it as the words
+    /// `[hi, lo]` and mix its hash in. Needs a suite with a PoW state (`"keccak-256"`). Returns
+    /// the nonce.
+    pub fn pow(&mut self, bits: u32, grinder: Option<&dyn PowGrinder>, start: u64) -> u64 {
         if bits == 0 {
             return 0;
         }
@@ -80,14 +81,14 @@ impl<F: Field> WriteIOP<F> {
         let accept_invalid = crate::fault::invalid_nonces_accepted();
         #[cfg(not(feature = "fault-injection"))]
         let accept_invalid = false;
-        let nonce = match grinder.map(|g| g.grind(&state, bits, 0)) {
+        let nonce = match grinder.map(|g| g.grind(&state, bits, start)) {
             Some(Some(n)) if keccak::pow_valid(&state, bits, n) => n,
             Some(Some(n)) if accept_invalid && keccak::nonce_words(n).is_some() => n,
             Some(Some(n)) => {
                 tracing::warn!("PoW grinder returned an invalid nonce {n}; grinding on the CPU");
-                grind_cpu(&state, bits, 0)
+                grind_cpu(&state, bits, start)
             }
-            Some(None) | None => grind_cpu(&state, bits, 0),
+            Some(None) | None => grind_cpu(&state, bits, start),
         };
         self.write_u32_slice(&keccak::nonce_words(nonce).unwrap());
         self.rng.mix(&Digest::from(keccak::pow_hash(&state, nonce)));

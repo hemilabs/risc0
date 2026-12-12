@@ -92,13 +92,14 @@ impl<H: Hal> ProveRoundInfo<H> {
 pub type TreeOpenings<E> = Vec<Vec<(Vec<E>, Vec<Digest>)>>;
 
 /// The FRI protocol for `coeffs` under `params` (rate, queries, arities, stop degree and the
-/// query proof of work, searched by `grinder` or on the CPU).
+/// query proof of work, searched from `pow_start` by `grinder` or on the CPU).
 pub fn fri_prove<H: Hal, F>(
     hal: &H,
     iop: &mut WriteIOP<H::Field>,
     coeffs: &H::Buffer<H::Elem>,
     params: &StarkParams,
     grinder: Option<&dyn PowGrinder>,
+    pow_start: u64,
     inner: F,
 ) where
     F: Fn(&[usize]) -> TreeOpenings<H::Elem>,
@@ -124,7 +125,7 @@ pub fn fri_prove<H: Hal, F>(
         iop.commit(&digest);
     });
     // The query proof of work: after the final coefficients' commit, before the positions.
-    iop.pow(params.query_pow_bits, grinder);
+    iop.pow(params.query_pow_bits, grinder, pow_start);
     // Do queries (batched: pre-compute all positions, batch GPU work per tree)
     debug!("Doing Queries");
 

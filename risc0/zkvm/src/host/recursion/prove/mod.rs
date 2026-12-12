@@ -440,6 +440,17 @@ pub fn identity_keccak_with_grinder(
     inner: &SuccinctReceipt<ReceiptClaim>,
     grinder: Option<Arc<dyn PowGrinder>>,
 ) -> Result<SuccinctReceipt<ReceiptClaim>> {
+    identity_keccak_with_pow_start(inner, grinder, 0)
+}
+
+/// [identity_keccak_with_grinder], with the query proof-of-work search starting at nonce
+/// `query_pow_start` (in nonce order, wrapping mod P in the high word) instead of 0: another
+/// start gives another valid nonce, other query positions and another seal of the same claim.
+pub fn identity_keccak_with_pow_start(
+    inner: &SuccinctReceipt<ReceiptClaim>,
+    grinder: Option<Arc<dyn PowGrinder>>,
+    query_pow_start: u64,
+) -> Result<SuccinctReceipt<ReceiptClaim>> {
     tracing::debug!("identity_keccak");
     ensure!(
         inner.control_root()? == ALLOWED_CONTROL_ROOT,
@@ -453,6 +464,7 @@ pub fn identity_keccak_with_grinder(
     if let Some(grinder) = grinder {
         prover.set_pow_grinder(grinder);
     }
+    prover.set_query_pow_start(query_pow_start);
     let receipt = prover.prover.run()?;
     let claim =
         MaybePruned::Value(ReceiptClaim::decode(&mut receipt.out_stream())?).merge(&inner.claim)?;
@@ -729,6 +741,12 @@ impl Prover {
     /// with `grinder` instead of the CPU grinder; its nonce is re-checked.
     pub fn set_pow_grinder(&mut self, grinder: Arc<dyn PowGrinder>) {
         self.prover.set_pow_grinder(grinder);
+    }
+
+    /// Start the query proof-of-work search at nonce `start` instead of 0 (see
+    /// [identity_keccak_with_pow_start]).
+    pub fn set_query_pow_start(&mut self, start: u64) {
+        self.prover.set_query_pow_start(start);
     }
 
     /// Returns a Merkle inclusion proof of this prover's control ID in the set of allowed IDs.

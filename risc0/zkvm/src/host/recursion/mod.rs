@@ -54,9 +54,9 @@ pub use risc0_circuit_recursion::control_id_keccak256::{
 pub use self::prove::test_zkr;
 #[cfg(feature = "prove")]
 pub use self::prove::{
-    identity_keccak, identity_keccak_with_grinder, identity_p254, join, join_with_opts,
-    keccak_seal_bytes, lift, lift_with_opts, resolve, Prover, KECCAK_IDENTITY_SEAL_BYTES,
-    RECURSION_PO2,
+    identity_keccak, identity_keccak_with_grinder, identity_keccak_with_pow_start, identity_p254,
+    join, join_with_opts, keccak_seal_bytes, lift, lift_with_opts, resolve, Prover,
+    KECCAK_IDENTITY_SEAL_BYTES, RECURSION_PO2,
 };
 #[cfg(feature = "prove")]
 pub use risc0_circuit_recursion::prove::Program;
