@@ -110,11 +110,26 @@ pub fn fri_prove<H: Hal, F>(
     let arities = params.fri_round_arities(coeffs.size() / ext_size);
     let mut rounds = Vec::with_capacity(arities.len());
     let mut coeffs = coeffs.clone();
-    for arity in arities {
+    for (_r, arity) in arities.into_iter().enumerate() {
+        // I-DEEP (round 0), I-FOLD-r: this round's polynomial plus a random one of lower degree.
+        #[cfg(feature = "fault-injection")]
+        coeffs.view_mut(|v| {
+            use crate::fault::{perturb, Injection};
+            let which = match _r {
+                0 => Injection::Deep,
+                r => Injection::Fold(r),
+            };
+            perturb(which, v);
+        });
         let round = ProveRoundInfo::new(hal, iop, &coeffs, arity, params);
         coeffs = round.coeffs.clone();
         rounds.push(round);
     }
+    // I-FINAL: the final polynomial plus a random one of its degree.
+    #[cfg(feature = "fault-injection")]
+    coeffs.view_mut(|v| {
+        crate::fault::perturb(crate::fault::Injection::Final, v);
+    });
     // Put the final coefficients into natural order (in-place, last round's
     // coeffs buffer is not accessed again — only round.merkle is used for queries).
     hal.batch_bit_reverse(&coeffs, ext_size);
@@ -125,7 +140,7 @@ pub fn fri_prove<H: Hal, F>(
         iop.commit(&digest);
     });
     // The query proof of work: after the final coefficients' commit, before the positions.
-    iop.pow(params.query_pow_bits, grinder, pow_start);
+    iop.pow(params.query_pow_bits, "query", grinder, pow_start);
     // Do queries (batched: pre-compute all positions, batch GPU work per tree)
     debug!("Doing Queries");
 

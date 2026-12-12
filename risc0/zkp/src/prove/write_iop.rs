@@ -29,6 +29,9 @@ pub struct WriteIOP<F: Field> {
     // `+ Send` so WriteIOP is Send — required for the finalize-overlap path
     // that moves DeferredFinalize<H> into a worker thread.
     pub rng: Box<dyn Rng<F> + Send>,
+    /// The transcript state before the last commit (the `I-POW-ORD-*` injections).
+    #[cfg(feature = "fault-injection")]
+    before_commit: Option<[u8; 32]>,
 }
 
 impl<F: Field> WriteIOP<F> {
@@ -37,6 +40,8 @@ impl<F: Field> WriteIOP<F> {
         Self {
             proof: Vec::new(),
             rng: rng.new_rng(),
+            #[cfg(feature = "fault-injection")]
+            before_commit: None,
         }
     }
 
@@ -61,15 +66,25 @@ impl<F: Field> WriteIOP<F> {
     /// Called by the prover to commit to some hash (usually data written
     /// earlier or a Merkle root).
     pub fn commit(&mut self, message: &Digest) {
+        #[cfg(feature = "fault-injection")]
+        {
+            self.before_commit = self.rng.pow_state();
+        }
         self.rng.mix(message);
     }
 
-    /// A proof of work of `bits` bits (none if 0): search a nonce for the transcript state from
-    /// `start` with `grinder` (re-checked; the CPU grinder [grind_cpu], from the same start, when
-    /// it is `None`, returns nothing or returns an invalid nonce), write it as the words
-    /// `[hi, lo]` and mix its hash in. Needs a suite with a PoW state (`"keccak-256"`). Returns
-    /// the nonce.
-    pub fn pow(&mut self, bits: u32, grinder: Option<&dyn PowGrinder>, start: u64) -> u64 {
+    /// A proof of work of `bits` bits (none if 0) at site `site` (`"A"`, `"B"` or `"query"`):
+    /// search a nonce for the transcript state from `start` with `grinder` (re-checked; the CPU
+    /// grinder [grind_cpu], from the same start, when it is `None`, returns nothing or returns
+    /// an invalid nonce), write it as the words `[hi, lo]` and mix its hash in. Needs a suite
+    /// with a PoW state (`"keccak-256"`). Returns the nonce.
+    pub fn pow(
+        &mut self,
+        bits: u32,
+        site: &'static str,
+        grinder: Option<&dyn PowGrinder>,
+        start: u64,
+    ) -> u64 {
         if bits == 0 {
             return 0;
         }
@@ -77,6 +92,16 @@ impl<F: Field> WriteIOP<F> {
             .rng
             .pow_state()
             .expect("a proof of work needs a hash suite with a PoW state (keccak-256)");
+        #[cfg(feature = "fault-injection")]
+        if let Some(nonce) =
+            crate::fault::injected_nonce(site, &state, self.before_commit, bits, grinder, start)
+        {
+            self.write_u32_slice(&keccak::nonce_words(nonce).unwrap());
+            self.rng.mix(&Digest::from(keccak::pow_hash(&state, nonce)));
+            return nonce;
+        }
+        #[cfg(not(feature = "fault-injection"))]
+        let _ = site;
         #[cfg(feature = "fault-injection")]
         let accept_invalid = crate::fault::invalid_nonces_accepted();
         #[cfg(not(feature = "fault-injection"))]

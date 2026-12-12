@@ -563,6 +563,12 @@ impl<H: Hal> DeferredFinalize<H> {
 
         // Convert to coefficients.
         hal.batch_interpolate_ntt(&self.check_poly, ext_size);
+        // I-ALI: a random polynomial of degree < n added to the check polynomial's first column
+        // (column-major, `CHECK_SIZE` columns of n coefficients).
+        #[cfg(feature = "fault-injection")]
+        self.check_poly.view_mut(|v| {
+            crate::fault::perturb(crate::fault::Injection::Ali, &mut v[..self.cycles]);
+        });
         let t_check_intt = ft.elapsed();
 
         // The next step is to convert the degree 4*n check polynomial into 4 degree n
@@ -589,7 +595,7 @@ impl<H: Hal> DeferredFinalize<H> {
         check_group.merkle.commit(&mut self.iop);
         tracing::debug!("checkGroup: {}", check_group.merkle.root());
         // Proof-of-work site A: after the check root, before z.
-        self.iop.pow(self.params.site_a_pow_bits, None, 0);
+        self.iop.pow(self.params.site_a_pow_bits, "A", None, 0);
         let t_check_commit = ft.elapsed();
 
         // Now pick a value for Z, which is used as the DEEP-ALI query point.
@@ -757,7 +763,7 @@ impl<H: Hal> DeferredFinalize<H> {
             self.iop.commit(&hash_u);
             // Proof-of-work site B: after the commit of the DEEP evaluations, before the DEEP
             // batching mix.
-            self.iop.pow(self.params.site_b_pow_bits, None, 0);
+            self.iop.pow(self.params.site_b_pow_bits, "B", None, 0);
             _eu_t_iop_c = _ct.elapsed();
             // Set the mix value, which is used for FRI batching.
         });

@@ -39,6 +39,15 @@ mod tests_keccak;
 #[cfg(test)]
 #[cfg(any(feature = "cuda", feature = "rocm", feature = "intel"))]
 mod tests_keccak_gpu;
+#[cfg(test)]
+#[cfg(feature = "prove")]
+#[cfg(not(any(
+    feature = "cuda",
+    feature = "rocm",
+    feature = "intel",
+    feature = "metal"
+)))]
+mod tests_keccak_injected;
 
 // NOTE: merkle modules is next to receipts because it needs to be compiled for the zkVM, as part
 // of SuccinctReceipt, but is logically part of the recursion system.
