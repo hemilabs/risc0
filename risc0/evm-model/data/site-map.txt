@@ -105,10 +105,10 @@ enc.other-session    | merkle(*,*) | verifyQueries:CodeTableMismatch(*)
 # With the PoW sites ablated, a changed fixed part's new positions can by chance decode: Rust
 # opens them (accum first), Facts' code table check comes first.
 enc.flip-fixed.* | merkle(*,*) | verifyQueries:CodeTableMismatch(*)
-# A chunk sent twice (another chunk's mask and data in its place, or appended): every call
-# succeeds, a re-verified query changes nothing (§5), and the fact needs every query; the
-# watcher's decode needs each query exactly once (see VALIDATION-V9 findings).
+# Chunks replaced, repeated or dropped: a re-verified query changes nothing (§5) and the fact
+# needs every query. The watcher's decode merges a repeated query whose opening is equal (so an
+# appended copy of a chunk, enc.dup-chunk, agrees: both accept) and refuses a different one or a
+# missing one.
 enc.other-session | decode-refused(repeated-query) | nofact
 enc.other-session | decode-refused(missing-query)  | nofact
-enc.dup-chunk     | decode-refused(repeated-query) | accept
 enc.drop-chunk    | decode-refused(missing-query)  | nofact

@@ -423,9 +423,13 @@ pub fn decode_session(fixed: &[u8], chunks: &[(u64, Vec<u8>)], table: &CodeTable
             "data not consumed exactly ({o} of {} B)",
             data.len()
         );
+        // A re-sent query is a no-op on chain (§5) and can only verify again with the same
+        // opening, so an equal repeat is merged; a different one cannot come from one session.
         for (k, &q) in qs.iter().enumerate() {
-            ensure!(got[q].is_none(), "query {q} twice");
-            got[q] = Some(res[k].clone());
+            match &got[q] {
+                Some(prev) => ensure!(*prev == res[k], "query {q} twice with different openings"),
+                None => got[q] = Some(res[k].clone()),
+            }
         }
     }
     for (q, g) in got.into_iter().enumerate() {
