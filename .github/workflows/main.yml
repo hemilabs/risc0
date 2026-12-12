@@ -93,6 +93,10 @@ jobs:
         working-directory: risc0/groth16
       - name: Compare circom hashes to golden values
         run: bash ./.github/scripts/circom_stable.sh
+      - name: Test hooks are off in release targets
+        # check-test-hooks-off.sh on the release targets, and its test against selections that
+        # enable a hook.
+        run: bash ./.github/scripts/check-test-hooks-off_test.sh
 
 
   clippy:
