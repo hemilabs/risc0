@@ -1,0 +1,28 @@
+[package]
+name = "risc0-evm-model"
+description = "A Rust model of the Solidity verifier of the Keccak identity stage (test tooling)"
+version = "0.1.0"
+edition = { workspace = true }
+license = { workspace = true }
+publish = false
+
+[package.metadata.release]
+release = false
+
+# A test hook of R1.4 (risc0-full-plan App. B.3): no release target depends on it, and its normal
+# dependencies enable no test-hook feature (fault-injection, trace); only its tests do.
+[dependencies]
+anyhow = "1.0"
+hex = "0.4"
+rayon = "1.5"
+risc0-zkp = { workspace = true, features = ["prove"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+bincode = "1.3"
+risc0-zkp = { workspace = true, features = ["prove", "fault-injection", "trace"] }
+risc0-zkvm = { workspace = true, default-features = false, features = ["std", "trace"] }
+
+[[bin]]
+name = "risc0-evm-model"
+path = "src/bin/risc0-evm-model.rs"

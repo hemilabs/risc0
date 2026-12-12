@@ -1,0 +1,114 @@
+# App. F.2 site map: every (Rust site, model site) pair the mutation fuzzer may see.
+# Format: mutation-class-glob | Rust site | model site   (`*` matches any run of characters)
+# Rust sites are risc0_zkp::verify::trace's (query numbers starred), or decode-refused(kind)
+# when the watcher's decode of a mutated encoding fails (Rust never sees a seal: "format").
+# Model sites are <transaction>:<error> as Facts and its helpers raise them, refusal(kind) for
+# an encoder refusal, nofact when every call succeeds but queries are left unverified.
+# Classes: seal.* mutate the Rust seal (the model gets its encoding), enc.* mutate the encoding
+# (Rust gets the watcher's decode). A pair not listed here fails the fuzzer.
+
+# --- The same check on both sides.
+*        | accept            | accept
+*        | pow(A)            | openSession:PowError(0)
+*        | pow(B)            | openSession:PowError(1)
+*        | pow(query)        | openSession:PowError(2)
+*        | ali               | openSession:ConstraintCheck()
+*        | deep(*)           | verifyQueries:FoldMismatch(*,0)
+*        | fold(1,*)         | verifyQueries:FoldMismatch(*,1)
+*        | fold(2,*)         | verifyQueries:FoldMismatch(*,2)
+*        | statement(half)   | openSession:HalfWord()
+# I-HALF (F.4's pair): Facts reads the half-words before anything else; Rust, whose transcript
+# absorbs them, fails at check == result once the PoW sites pass.
+*        | ali               | openSession:HalfWord()
+# Without the sites ablated, Rust fails at the first PoW site the changed out word reaches.
+*        | pow(*)            | openSession:HalfWord()
+# final(q) <-> top(q): the last fold's goal is hashed into the per-query digest (F.2).
+*        | final(*)          | verifyQueries:BadQuery(*)
+# A field or nonce word >= P read by both, or a seal / fixed part of the wrong length.
+*        | format            | openSession:Format()
+
+# --- Encoder refusals: the registry encoding cannot carry the change.
+# A word >= P or a wrong length: Rust fails at the read, the encoder at the same word.
+seal.*   | format            | refusal(word>=P)
+seal.*   | format            | refusal(length)
+# Pinned fields (even out[0..16] words, po2, code top layer, code path above level 16): Facts
+# inserts them, so the encoder refuses a seal whose words differ; Rust fails at the first
+# check the change reaches (the transcript's next PoW site, or the code check).
+seal.*   | pow(A)            | refusal(root)
+seal.*   | pow(A)            | refusal(po2)
+seal.*   | control_id        | refusal(code-top)
+seal.*   | merkle(code,*)    | refusal(code-path)
+# With the PoW checks ablated, a pinned field's change reaches the next check behind the site.
+seal.*   | ali               | refusal(root)
+seal.*   | ali               | refusal(po2)
+seal.*   | statement(root)   | refusal(root)
+seal.*   | merkle(*,*)       | refusal(po2)
+# Equal tree indices with different leaves in one chunk cannot be a multiproof; a multiproof
+# sends one copy of a sibling that several paths share (none of one another query's subtree
+# gives), so a seal whose copies differ is refused (decode(encode(s)) must be s).
+seal.*   | merkle(*,*)       | refusal(merged-leaf)
+seal.*   | merkle(*,*)       | refusal(path-copies)
+# A change absorbed before a PoW site moves everything drawn after it, the positions too: the
+# seal's openings are no longer at its encoding's positions, and the encoder's code-path check
+# refuses it, while Rust fails at the first check the change reaches (with the PoW checks
+# ablated: check == result, or the openings at the new positions).
+seal.*   | pow(*)            | refusal(code-path)
+seal.*   | ali               | refusal(code-path)
+seal.*   | merkle(*,*)       | refusal(code-path)
+seal.*   | statement(*)      | refusal(code-path)
+# A pinned word changed: one change in 256 passes an 8-bit site and fails at the next.
+seal.*   | pow(*)            | refusal(root)
+seal.*   | pow(*)            | refusal(po2)
+# po2 > 24, an even out word >= P: Rust's read fails first, the encoder's pinned check first.
+seal.*   | format            | refusal(po2)
+seal.*   | format            | refusal(root)
+# coeff_u[23] or the code leaf's column 7 nonzero (App. C.2): Rust fails where the change is
+# read (B, ali with the sites ablated, the code opening); the encoding has no room for it.
+seal.*   | pow(B)            | refusal(zero-column)
+seal.*   | ali               | refusal(zero-column)
+seal.*   | merkle(code,*)    | refusal(zero-column)
+
+# --- Merkle openings: Facts checks the non-code trees' tops only through the per-query digest,
+# after the DEEP/FRI helper, which reads the changed leaf first (F.2: the model's first failing
+# site in Facts' order at a query whose leaves, path or stream changed).
+*        | merkle(*,*)       | verifyQueries:BadQuery(*)
+*        | merkle(*,*)       | verifyQueries:FoldMismatch(*,*)
+*        | merkle(code,*)    | verifyQueries:CodeTableMismatch(*)
+*        | merkle(*,*)       | verifyQueries:MergedLeafMismatch(*)
+
+# --- Encoding-level negatives: the watcher's decode refuses what Facts rejects as format.
+enc.*    | decode-refused(*) | openSession:Format()
+enc.*    | decode-refused(*) | openSession:HalfWord()
+enc.*    | decode-refused(*) | openSession:NonCanonical()
+enc.*    | decode-refused(*) | verifyQueries:NonCanonical()
+enc.*    | decode-refused(*) | verifyQueries:Format()
+enc.*    | decode-refused(mask) | verifyQueries:BadMask()
+# A limb >= P^8 in coeff_u or the final coefficients is hashed as sent: the PoW site after it
+# fails before the checker's range check (with the sites ablated: NonCanonical).
+enc.*    | decode-refused(limb>=P^k) | openSession:PowError(*)
+# A changed fixed part moves the positions: the watcher decodes the chunks with the positions
+# it draws, so their streams no longer fit (or a merged index differs), while Facts fails in
+# openSession first, or (PoW sites ablated) at the code table of the first chunk.
+enc.*    | decode-refused(*) | openSession:PowError(*)
+enc.*    | decode-refused(*) | openSession:ConstraintCheck()
+enc.*    | decode-refused(*) | verifyQueries:CodeTableMismatch(*)
+# A leaf byte changed: the decode reads the leaf (range, merged copies) before anything, Facts'
+# Merkle helper checks the code paths and the merged leaves before the DEEP/FRI helper's range
+# checks.
+enc.*    | decode-refused(*) | verifyQueries:MergedLeafMismatch(*)
+# Facts' Merkle helper checks every masked query's code path before any other tree; Rust checks
+# the queries in index order, each one's trees in group order (accum first). A change to several
+# queries' openings (a swapped leaf block, another session's chunk) fails Rust at a non-code
+# tree of the lowest query it reaches.
+enc.swap-leaf-blocks | merkle(*,*) | verifyQueries:CodeTableMismatch(*)
+enc.other-session    | merkle(*,*) | verifyQueries:CodeTableMismatch(*)
+# With the PoW sites ablated, a changed fixed part's new positions can by chance decode: Rust
+# opens them (accum first), Facts' code table check comes first.
+enc.flip-fixed.* | merkle(*,*) | verifyQueries:CodeTableMismatch(*)
+# A chunk sent twice (another chunk's mask and data in its place, or appended): every call
+# succeeds, a re-verified query changes nothing (§5), and the fact needs every query; the
+# watcher's decode needs each query exactly once (see VALIDATION-V9 findings).
+enc.other-session | decode-refused(repeated-query) | nofact
+enc.other-session | decode-refused(missing-query)  | nofact
+enc.dup-chunk     | decode-refused(repeated-query) | accept
+enc.drop-chunk    | decode-refused(missing-query)  | nofact

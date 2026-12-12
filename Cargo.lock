@@ -7152,6 +7152,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "risc0-evm-model"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bincode",
+ "hex",
+ "rayon",
+ "risc0-zkp",
+ "risc0-zkvm",
+ "serde_json",
+]
+
+[[package]]
 name = "risc0-groth16"
 version = "3.0.6"
 dependencies = [
