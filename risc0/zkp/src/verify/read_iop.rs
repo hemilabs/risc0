@@ -43,6 +43,7 @@ impl<'a, F: Field> ReadIOP<'a, F> {
                 "Tried to read {n} u32s from seal; seal length remaining {}",
                 self.proof.len()
             );
+            trace_fail!("format".into());
             return Err(VerificationError::ReceiptFormatError);
         };
         Ok(u32s)
@@ -57,6 +58,7 @@ impl<'a, F: Field> ReadIOP<'a, F> {
         let u32s = self.read_u32s(n * T::WORDS)?;
         T::try_from_u32_slice(u32s).map_err(|e| {
             tracing::debug!("casting seal elems to field slice failed: {e}");
+            trace_fail!("format".into());
             VerificationError::ReceiptFormatError
         })
     }
@@ -72,6 +74,7 @@ impl<'a, F: Field> ReadIOP<'a, F> {
         let u32s = self.read_u32s(read_size)?;
         bytemuck::try_cast_slice(u32s).map_err(|e| {
             tracing::debug!("casting seal elems to slice failed: {e}");
+            trace_fail!("format".into());
             VerificationError::ReceiptFormatError
         })
     }
@@ -89,18 +92,33 @@ impl<'a, F: Field> ReadIOP<'a, F> {
             return Ok(());
         }
         let words = self.read_u32s(2)?;
-        let nonce = keccak::nonce_from_words(words[0], words[1])
-            .ok_or(VerificationError::ReceiptFormatError)?;
+        let nonce = keccak::nonce_from_words(words[0], words[1]).ok_or_else(|| {
+            trace_fail!("format".into());
+            VerificationError::ReceiptFormatError
+        })?;
         let state = self
             .rng
             .pow_state()
             .ok_or(VerificationError::InvalidHashSuite)?;
         let hash = keccak::pow_hash(&state, nonce);
+        trace_value!(
+            alloc::format!("pow.{site}.state"),
+            crate::verify::trace::bytes32(&state)
+        );
+        trace_value!(
+            alloc::format!("pow.{site}.nonce"),
+            crate::verify::trace::nonce(words[0], words[1])
+        );
+        trace_value!(
+            alloc::format!("pow.{site}.hash"),
+            crate::verify::trace::bytes32(&hash)
+        );
         #[cfg(feature = "fault-injection")]
         let ablated = crate::fault::pow_check_ablated(site);
         #[cfg(not(feature = "fault-injection"))]
         let ablated = false;
         if !ablated && !keccak::pow_ok(&hash, bits) {
+            trace_fail!(alloc::format!("pow({site})"));
             return Err(VerificationError::InvalidProofOfWork { site });
         }
         self.rng.mix(&Digest::from(hash));
@@ -114,6 +132,7 @@ impl<'a, F: Field> ReadIOP<'a, F> {
                 "verify_complete called with {} words remaining in seal",
                 self.proof.len()
             );
+            trace_fail!("format".into());
             return Err(VerificationError::ReceiptFormatError);
         }
         Ok(())

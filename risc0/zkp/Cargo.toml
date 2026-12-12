@@ -68,6 +68,9 @@ intel = ["prove", "risc0-sys/intel"]
 default = []
 # Test hooks for injected seals (risc0_zkp::fault). Off in every release build.
 fault-injection = ["prove"]
+# Test hook: the verifier's trace of every transcript value and its failing site
+# (risc0_zkp::verify::trace). Off in every release build.
+trace = ["std"]
 metal = ["prove", "dep:metal", "risc0-sys/metal"]
 metal_prefix_products = []
 prove = [

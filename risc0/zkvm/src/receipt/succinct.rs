@@ -204,6 +204,8 @@ impl<Claim> SuccinctReceipt<Claim> {
             .map_err(|_| VerificationError::ReceiptFormatError)?;
 
         if control_root != params.inner_control_root.unwrap_or(params.control_root) {
+            #[cfg(any(test, feature = "trace"))]
+            risc0_zkp::verify::trace::fail(|| "statement(root)".into());
             tracing::debug!(
                 "succinct receipt does not match the expected control root: decoded: {:#?}, expected: {:?}",
                 control_root,
@@ -215,9 +217,16 @@ impl<Claim> SuccinctReceipt<Claim> {
         }
 
         // Verify the output hash matches that data
-        let output_hash =
-            read_sha_halfs(&mut seal_claim).map_err(|_| VerificationError::ReceiptFormatError)?;
+        let output_hash = read_sha_halfs(&mut seal_claim).map_err(|_| {
+            #[cfg(any(test, feature = "trace"))]
+            risc0_zkp::verify::trace::fail(|| "statement(half)".into());
+            VerificationError::ReceiptFormatError
+        })?;
+        #[cfg(any(test, feature = "trace"))]
+        risc0_zkp::verify::trace::value("claim_digest", hex::encode(output_hash.as_bytes()));
         if output_hash != self.claim.digest::<sha::Impl>() {
+            #[cfg(any(test, feature = "trace"))]
+            risc0_zkp::verify::trace::fail(|| "statement(claim)".into());
             tracing::debug!(
                 "succinct receipt claim does not match the output digest: claim: {:#?}, digest expected: {output_hash:?}",
                 self.claim,

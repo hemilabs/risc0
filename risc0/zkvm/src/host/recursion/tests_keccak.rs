@@ -31,7 +31,7 @@ use risc0_zkp::{
     },
     fault,
     prove::pow::{grind_cpu, PowGrinder},
-    verify::VerificationError,
+    verify::{trace, VerificationError},
 };
 
 use super::{
@@ -124,6 +124,18 @@ fn verify_keccak(seal: &[u32]) -> Result<(), VerificationError> {
     receipt.verify_integrity_with_context(&VerifierContext::keccak_identity())
 }
 
+/// [verify_keccak] with the verifier's trace.
+fn trace_keccak(seal: &[u32]) -> (Result<(), VerificationError>, trace::Trace) {
+    trace::with_trace(|| verify_keccak(seal))
+}
+
+/// The 17 query positions of a trace.
+fn positions(t: &trace::Trace) -> Vec<u32> {
+    (0..17)
+        .map(|q| t.get(&format!("q.{q}.pos")).unwrap().parse().unwrap())
+        .collect()
+}
+
 #[test]
 fn keccak_identity_control_root_regenerates() {
     let hashfn = KeccakHashSuite::new_suite().hashfn;
@@ -208,69 +220,190 @@ fn test_recursion_identity_keccak() {
     keccak_seal_bytes(&inner).unwrap_err();
 }
 
+/// The verifier's trace of the replayed seal: every transcript value in transcript order, the
+/// recorded nonces, the claim digest, and no failing site.
+#[test]
+fn test_identity_keccak_trace() {
+    let (res, t) = trace_keccak(&REPLAYED.seal);
+    res.unwrap();
+    assert_eq!(t.site, None);
+    let keys: Vec<&str> = t.values.iter().map(|(k, _)| k.as_str()).collect();
+    let mut want = vec![
+        "out",
+        "po2",
+        "root.code",
+        "root.data",
+        "mix",
+        "root.accum",
+        "poly_mix",
+        "root.check",
+        "pow.A.state",
+        "pow.A.nonce",
+        "pow.A.hash",
+        "z",
+        "hash_u",
+        "pow.B.state",
+        "pow.B.nonce",
+        "pow.B.hash",
+        "result",
+        "check",
+        "deep_mix",
+        "combo_u",
+        "root.fri0",
+        "fri.0.mix",
+        "root.fri1",
+        "fri.1.mix",
+        "root.fri2",
+        "fri.2.mix",
+        "hash_final",
+        "final",
+        "pow.query.state",
+        "pow.query.nonce",
+        "pow.query.hash",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect::<Vec<_>>();
+    for q in 0..17 {
+        want.push(format!("q.{q}.pos"));
+        want.push(format!("q.{q}.deep"));
+        for r in 0..3 {
+            want.push(format!("q.{q}.goal.{r}"));
+        }
+        want.push(format!("q.{q}.final"));
+    }
+    want.push("claim_digest".into());
+    assert_eq!(keys, want.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(t.get("po2"), Some("17"));
+    assert_eq!(
+        t.get("root.code"),
+        Some(hex::encode(KECCAK_IDENTITY_CONTROL_ID.as_bytes()).as_str())
+    );
+    assert_eq!(t.get("pow.query.nonce"), Some("1,1584271149"));
+    assert_eq!(t.get("mix").unwrap().split(',').count(), 20);
+    assert_eq!(t.get("combo_u").unwrap().split(';').count(), 21);
+    assert_eq!(t.get("final").unwrap().split(';').count(), 64);
+    for q in 0..17 {
+        // The last fold's goal is the final polynomial's value.
+        assert_eq!(
+            t.get(&format!("q.{q}.goal.2")),
+            t.get(&format!("q.{q}.final"))
+        );
+    }
+    assert_eq!(t.get("result"), t.get("check"));
+    assert_eq!(
+        t.get("claim_digest"),
+        Some(hex::encode(REPLAYED.claim.digest().as_bytes()).as_str())
+    );
+    assert_eq!(trace::Trace::from_text(&t.to_text()), Some(t));
+}
+
+/// Writes the verifier trace of each seal in `RISC0_TRACE_SEALS` (comma-separated files of LE
+/// seal words) to `RISC0_TRACE_OUT/<file stem>.trace`, verifying each in the replayed
+/// receipt's place (`RISC0_TRACE_TEMPLATE`, a bincode receipt, for another claim), for the
+/// cross-checks against the Python model and `risc0-evm-model`.
+#[test]
+#[ignore = "writes files; set RISC0_TRACE_SEALS and RISC0_TRACE_OUT"]
+fn dump_verifier_traces() {
+    let seals = std::env::var("RISC0_TRACE_SEALS").unwrap();
+    let out = std::path::PathBuf::from(std::env::var("RISC0_TRACE_OUT").unwrap());
+    std::fs::create_dir_all(&out).unwrap();
+    let template: SuccinctReceipt<ReceiptClaim> = match std::env::var("RISC0_TRACE_TEMPLATE") {
+        Ok(f) => bincode::deserialize(&std::fs::read(f).unwrap()).unwrap(),
+        Err(_) => REPLAYED.clone(),
+    };
+    for path in seals.split(',') {
+        let bytes = std::fs::read(path).unwrap();
+        let mut receipt = template.clone();
+        receipt.seal = bytes
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+            .collect();
+        let (res, t) = trace::with_trace(|| {
+            receipt.verify_integrity_with_context(&VerifierContext::keccak_identity())
+        });
+        let stem = std::path::Path::new(path)
+            .file_stem()
+            .unwrap()
+            .to_string_lossy();
+        std::fs::write(out.join(format!("{stem}.trace")), t.to_text()).unwrap();
+        println!("{path}: {res:?} site {:?}", t.site);
+    }
+}
+
 /// A word flipped in each region of the seal (both ends of the fixed part, each tree's leaf and
 /// path in the first and last query) fails verification.
 #[test]
 fn test_identity_keccak_rejects_tampered_seals() {
     let honest = &REPLAYED.seal;
-    let mut sites: Vec<(String, usize)> = [
-        ("out[0]", 0),
-        ("out[16] (claim)", 16),
-        ("out[31]", 31),
-        ("po2", 32),
-        ("code top", 33),
-        ("data top", 161),
-        ("accum top", 289),
-        ("check top", 417),
-        ("check top end", 544),
-        ("coeff_u", 547),
-        ("coeff_u end", 3_182),
-        ("fri round 1 top", 3_185),
-        ("fri round 2 top", 3_313),
-        ("fri round 3 top", 3_441),
-        ("final coeffs", 3_569),
-        ("final coeffs end", 3_824),
+    // (name, word, the failing site the trace names): a change to anything absorbed before a
+    // PoW site fails there (V1 finding 4) but for the code top layer (checked against the
+    // control ID first); an opening fails at its own tree and query.
+    let mut sites: Vec<(String, usize, String)> = [
+        ("out[0]", 0, "pow(A)"),
+        ("out[16] (claim)", 16, "pow(A)"),
+        ("out[31]", 31, "pow(A)"),
+        ("po2", 32, "pow(A)"),
+        ("code top", 33, "control_id"),
+        ("data top", 161, "pow(A)"),
+        ("accum top", 289, "pow(A)"),
+        ("check top", 417, "pow(A)"),
+        ("check top end", 544, "pow(A)"),
+        ("coeff_u", 547, "pow(B)"),
+        ("coeff_u end", 3_182, "pow(B)"),
+        ("fri round 1 top", 3_185, "pow(query)"),
+        ("fri round 2 top", 3_313, "pow(query)"),
+        ("fri round 3 top", 3_441, "pow(query)"),
+        ("final coeffs", 3_569, "pow(query)"),
+        ("final coeffs end", 3_824, "pow(query)"),
     ]
     .iter()
-    .map(|(n, w)| (n.to_string(), *w))
+    .map(|(n, w, site)| (n.to_string(), *w, site.to_string()))
     .collect();
     let query_parts = [
-        ("accum leaf", 0),
-        ("accum path", 12),
-        ("code leaf", 148),
-        ("code path", 171),
-        ("data leaf", 307),
-        ("data path", 435),
-        ("check leaf", 571),
-        ("check path", 587),
-        ("fri 1 leaf", 723),
-        ("fri 1 path", 787),
-        ("fri 2 leaf", 891),
-        ("fri 2 path", 955),
-        ("fri 3 leaf", 1_027),
-        ("fri 3 path", 1_059),
-        ("query end", QUERY_WORDS - 1),
+        ("accum leaf", 0, "accum"),
+        ("accum path", 12, "accum"),
+        ("code leaf", 148, "code"),
+        ("code path", 171, "code"),
+        ("data leaf", 307, "data"),
+        ("data path", 435, "data"),
+        ("check leaf", 571, "check"),
+        ("check path", 587, "check"),
+        ("fri 1 leaf", 723, "fri0"),
+        ("fri 1 path", 787, "fri0"),
+        ("fri 2 leaf", 891, "fri1"),
+        ("fri 2 path", 955, "fri1"),
+        ("fri 3 leaf", 1_027, "fri2"),
+        ("fri 3 path", 1_059, "fri2"),
+        ("query end", QUERY_WORDS - 1, "fri2"),
     ];
     for q in [0, 16] {
-        for (name, at) in query_parts {
+        for (name, at, tree) in query_parts {
             sites.push((
                 format!("query {q} {name}"),
                 FIXED_WORDS + q * QUERY_WORDS + at,
+                format!("merkle({tree},{q})"),
             ));
         }
     }
     assert_eq!(sites.last().unwrap().1, honest.len() - 1);
-    for (name, at) in &sites {
+    for (name, at, site) in &sites {
         let mut seal = honest.clone();
         seal[*at] ^= 1;
-        let err = verify_keccak(&seal).expect_err(name);
-        println!("tampered {name} (word {at}): {err}");
+        let (res, t) = trace_keccak(&seal);
+        let err = res.expect_err(name);
+        println!("tampered {name} (word {at}): {err} at {:?}", t.site);
+        assert_eq!(t.site.as_deref(), Some(site.as_str()), "{name}");
     }
-    // A truncated or extended seal fails too.
-    verify_keccak(&honest[..honest.len() - 1]).unwrap_err();
-    let mut longer = honest.clone();
-    longer.push(0);
-    verify_keccak(&longer).unwrap_err();
+    // A truncated or extended seal is a format error.
+    for seal in [
+        &honest[..honest.len() - 1],
+        &[honest.as_slice(), &[0]].concat(),
+    ] {
+        let (res, t) = trace_keccak(seal);
+        assert_eq!(res, Err(VerificationError::ReceiptFormatError));
+        assert_eq!(t.site.as_deref(), Some("format"));
+    }
 }
 
 /// A wrong nonce at each proof-of-work site fails that site's check; a nonce word >= P is a
@@ -283,9 +416,11 @@ fn test_identity_keccak_rejects_wrong_nonces() {
         // larger one passes an 8-bit check with probability 2^-8; these do not.
         let mut seal = honest.clone();
         seal[at + 1] += 1;
-        let err = verify_keccak(&seal).unwrap_err();
+        let (res, t) = trace_keccak(&seal);
+        let err = res.unwrap_err();
         println!("site {site}: nonce {} -> {err}", seal[at + 1]);
         assert_eq!(err, VerificationError::InvalidProofOfWork { site });
+        assert_eq!(t.site, Some(format!("pow({site})")));
         for word in [at, at + 1] {
             let mut seal = honest.clone();
             seal[word] = risc0_core::field::baby_bear::P;
@@ -352,9 +487,15 @@ fn test_identity_keccak_query_pow_start() {
         .count();
     println!("start {QUERY_POW_START_2}: nonce {nonce}, {differing} of 17 queries differ");
     assert!(differing >= 16);
-    receipt
-        .verify_integrity_with_context(&VerifierContext::keccak_identity())
-        .unwrap();
+    let (res, t) = trace::with_trace(|| {
+        receipt.verify_integrity_with_context(&VerifierContext::keccak_identity())
+    });
+    res.unwrap();
+    let (_, t0) = trace_keccak(honest);
+    let (p, p0) = (positions(&t), positions(&t0));
+    println!("positions {p:?}\n  default {p0:?}");
+    assert_ne!(p, p0);
+    assert_eq!(t.get("z"), t0.get("z"));
     assert_eq!(receipt.claim.digest(), REPLAYED.claim.digest());
 }
 

@@ -14,9 +14,39 @@
 
 //! Cryptographic algorithms for verifying a ZK proof of compute
 
+// Trace hooks (feature `trace`, [trace]): without the feature they expand to nothing.
+#[cfg(feature = "trace")]
+macro_rules! trace_value {
+    ($key:expr, $val:expr) => {
+        if $crate::verify::trace::active() {
+            $crate::verify::trace::value($key, $val)
+        }
+    };
+}
+#[cfg(not(feature = "trace"))]
+macro_rules! trace_value {
+    ($key:expr, $val:expr) => {
+        ()
+    };
+}
+#[cfg(feature = "trace")]
+macro_rules! trace_fail {
+    ($site:expr) => {
+        $crate::verify::trace::fail(|| $site)
+    };
+}
+#[cfg(not(feature = "trace"))]
+macro_rules! trace_fail {
+    ($site:expr) => {
+        ()
+    };
+}
+
 mod fri;
 mod merkle;
 mod read_iop;
+#[cfg(feature = "trace")]
+pub mod trace;
 
 use alloc::{vec, vec::Vec};
 use core::{
@@ -242,6 +272,7 @@ impl<'a, F: Field> Verifier<'a, F> {
             domain,
             group_size,
             self.params.queries,
+            group_tree_name(reg_group_id),
         )?;
         self.merkle_verifiers[reg_group_id] = Some(merkle);
         let root = self.merkle_verifiers[reg_group_id].as_ref().unwrap().root();
@@ -255,8 +286,9 @@ impl<'a, F: Field> Verifier<'a, F> {
     /// Reads `elems` field elements of randomness from the IOP
     #[stability::unstable]
     pub fn read_rng(&mut self, elems: usize) -> Vec<F::Elem> {
-        let mix = (0..elems).map(|_| self.iop().random_elem()).collect();
+        let mix: Vec<F::Elem> = (0..elems).map(|_| self.iop().random_elem()).collect();
         trace_if_enabled!("Got mix values from IOP: {mix:?}");
+        trace_value!("mix", trace::elems(&mix));
         mix
     }
 
@@ -326,6 +358,7 @@ impl<'a, F: Field> Verifier<'a, F> {
         // See DEEP-ALI protocol from DEEP-FRI paper for details on constraint mixing.
         let poly_mix = self.iop().random_ext_elem();
         trace_if_enabled!("Poly mix: {poly_mix:?}");
+        trace_value!("poly_mix", trace::ext(&poly_mix));
 
         let hashfn = self.suite.hashfn.as_ref();
         let domain = self.params.lde_inv_rate * self.tot_cycles;
@@ -335,6 +368,7 @@ impl<'a, F: Field> Verifier<'a, F> {
             domain,
             Self::CHECK_SIZE,
             self.params.queries,
+            "check",
         )?;
         trace_if_enabled!("Check merkle root: {}", check_merkle.root());
 
@@ -354,6 +388,7 @@ impl<'a, F: Field> Verifier<'a, F> {
 
         // NOTE: There is one ROU for each po2. If not, this will panic.
         trace_if_enabled!("Z = {z:?}");
+        trace_value!("z", trace::ext(&z));
         let back_one = F::Elem::ROU_REV[self.po2];
 
         // Read the U coeffs (the interpolations of the taps) + commit their hash.
@@ -362,6 +397,7 @@ impl<'a, F: Field> Verifier<'a, F> {
             .iop()
             .read_field_elem_slice(num_taps + Self::CHECK_SIZE)?;
         let hash_u = hashfn.hash_ext_elem_slice(coeff_u);
+        trace_value!("hash_u", trace::digest(&hash_u));
         self.iop().commit(&hash_u);
 
         // Proof-of-work site B: after the commit of the DEEP evaluations, before the DEEP
@@ -416,7 +452,10 @@ impl<'a, F: Field> Verifier<'a, F> {
         let three = F::Elem::from_u64(3);
         check *= (F::ExtElem::from_subfield(&three) * z).pow(self.tot_cycles) - F::ExtElem::ONE;
         trace_if_enabled!("Check = {check:?}");
+        trace_value!("result", trace::ext(&result));
+        trace_value!("check", trace::ext(&check));
         if check != result {
+            trace_fail!("ali".into());
             #[cfg(feature = "std")]
             {
                 extern crate std;
@@ -430,6 +469,7 @@ impl<'a, F: Field> Verifier<'a, F> {
         // Set the mix value, pseudorandom value used for FRI batching
         let mix = self.iop().random_ext_elem();
         trace_if_enabled!("FRI mix = {mix:?}");
+        trace_value!("deep_mix", trace::ext(&mix));
 
         // Fill in
 
@@ -470,6 +510,7 @@ impl<'a, F: Field> Verifier<'a, F> {
             Self::CHECK_SIZE,
             "Miscalculated capacity for check_mix_pows"
         );
+        trace_value!("combo_u", trace::exts(&combo_u));
         let gen = <F::Elem as RootsOfUnity>::ROU_FWD[log2_ceil(domain)];
         let hashfn = self.suite.hashfn.as_ref();
         self.fri_verify(|idx| {
@@ -485,6 +526,7 @@ impl<'a, F: Field> Verifier<'a, F> {
                 .collect::<Result<Vec<_>,_>>()?;
             let check_row = check_merkle.verify(self.iop().deref_mut(), hashfn, idx)?;
             let ret = self.fri_eval_taps(&combo_u, check_row, back_one, x, z, &rows, &tap_mix_pows, &check_mix_pows);
+            trace_value!(alloc::format!("q.{}.deep", trace::query()), trace::ext(&ret));
             Ok(ret)
         })?;
         Ok(())
@@ -499,7 +541,9 @@ impl<'a, F: Field> Verifier<'a, F> {
         &mut self,
         size: usize,
     ) -> Result<(&'a [F::Elem], usize), VerificationError> {
-        let slice = self.iop().read_field_elem_slice(size + 1)?;
+        let slice: &[F::Elem] = self.iop().read_field_elem_slice(size + 1)?;
+        trace_value!("out", trace::elems(&slice[..size]));
+        trace_value!("po2", alloc::format!("{}", slice[size].to_u32_words()[0]));
         self.iop().commit(&self.suite.hashfn.hash_elem_slice(slice));
 
         // Extract the out buffer and po2 from slice while checking sizes.
@@ -511,6 +555,7 @@ impl<'a, F: Field> Verifier<'a, F> {
         };
         if po2 as usize > MAX_CYCLES_PO2 {
             tracing::error!("po2 in seal is larger than the max po2: {po2} > {MAX_CYCLES_PO2}");
+            trace_fail!("format".into());
             return Err(VerificationError::ReceiptFormatError);
         }
         self.po2 = po2 as usize;
@@ -584,7 +629,7 @@ where
 
     // Invoke the user-supplied verification function to ensure that
     // the code root of the merkle tree is as expected.
-    check_code(po2 as u32, code_root)?;
+    check_code(po2 as u32, code_root).inspect_err(|_| trace_fail!("control_id".into()))?;
 
     // Get merkle root for the data merkle tree.
     // The data merkle tree contains the execution trace of the program being run,
@@ -614,4 +659,14 @@ where
     // There should be nothing else in the IOP, so verify that's the case.
     verifier.iop().verify_complete()?;
     Ok(())
+}
+
+/// The trace's name of a register group's tree.
+fn group_tree_name(reg_group_id: usize) -> &'static str {
+    match reg_group_id {
+        REGISTER_GROUP_ACCUM => "accum",
+        REGISTER_GROUP_CODE => "code",
+        REGISTER_GROUP_DATA => "data",
+        _ => "group",
+    }
 }
