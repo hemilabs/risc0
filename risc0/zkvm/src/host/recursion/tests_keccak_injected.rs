@@ -26,14 +26,14 @@ use std::sync::{Arc, Mutex};
 
 use risc0_circuit_recursion::prove::with_noise_seed32;
 use risc0_zkp::{
-    core::hash::keccak::{keccak256, pow_valid},
+    core::hash::keccak::{keccak256, pow_hash, pow_valid, TAG_BLOCK, TAG_MIX},
     fault::{self, Injection},
     prove::pow::{grind_cpu, PowGrinder},
     verify::{trace, VerificationError},
 };
 
-use super::identity_keccak_with_grinder;
-use crate::{ReceiptClaim, SuccinctReceipt, VerifierContext};
+use super::{identity_keccak_with_grinder, identity_keccak_with_pow_start};
+use crate::{sha::Digestible, ReceiptClaim, SuccinctReceipt, VerifierContext};
 
 /// The inner receipt and ZK-noise seed of `tests_keccak`'s replayed seal.
 const INNER: &[u8] = include_bytes!("testdata/identity-keccak-inner.bin");
@@ -342,5 +342,273 @@ fn record_injected_nonces() {
             calls.last().unwrap().1,
             t0.elapsed().as_secs_f64()
         );
+    }
+}
+
+// I-DUP (App. F.3): an honest seal whose 17 query positions contain a repeat. The positions
+// depend only on the query site's transcript state and the query nonce, so the search grinds
+// successive valid nonces from that one state (on a GPU, outside this crate) and derives each
+// one's positions with [query_positions]; the replay proves the found nonce as the query PoW
+// start, so the grinder returns it at once.
+
+/// `tests_keccak`'s replayed query nonce (the smallest valid one, from start 0), and the first
+/// valid one after it.
+const QUERY_NONCE: u64 = 5_879_238_445;
+const QUERY_NONCE_2: u64 = 9_529_537_200;
+
+/// The query site's transcript state of the replayed stage (`print_dup_search_input`).
+const DUP_SEARCH_STATE: &str = "1fc699f232d6a93f7ac58813e318daa2a32000bd9660887530417def6ac81ebf";
+
+/// An I-DUP seal: a query nonce whose 17 positions repeat, found by the GPU search of
+/// VALIDATION-V10 (successive valid nonces from `QUERY_NONCE + 1`), proved as the query PoW start.
+struct DupCase {
+    name: &'static str,
+    /// The query nonce, and its rank among the valid nonces from `QUERY_NONCE + 1`.
+    nonce: u64,
+    rank: u64,
+    /// The queries whose positions are equal, and that position.
+    queries: (usize, usize),
+    position: u32,
+}
+
+/// `I-DUP`: the search's first repeat. It involves query 16, the case App. E.2's miner re-grinds
+/// (anyone could copy the published opening of query 5 into the withheld one), which the
+/// verifier must still accept.
+const DUP_CASES: &[DupCase] = &[DupCase {
+    name: "I-DUP",
+    nonce: 78_847_094_861_051,
+    rank: 8_631,
+    queries: (5, 16),
+    position: 102_676,
+}];
+
+/// Word offsets in a query's seal block (1,107 words): the data leaf's first word and the
+/// block's last word (the last FRI tree's path).
+const QUERY_DATA_LEAF: usize = 307;
+const QUERY_LAST_WORD: usize = 1_106;
+
+/// The 17 query positions for query nonce `nonce` at a query site whose transcript state is
+/// `state`: the nonce's PoW hash mixed in (`keccak256(0x02 ‖ s ‖ h)`), then 17 draws of
+/// `random_bits(21)` with no mix in between, 8 LE words per block `keccak256(0x03 ‖ s' ‖
+/// BE64(ctr))`.
+fn query_positions(state: &[u8; 32], nonce: u64) -> [u32; 17] {
+    let mut m = [0u8; 65];
+    m[0] = TAG_MIX;
+    m[1..33].copy_from_slice(state);
+    m[33..].copy_from_slice(&pow_hash(state, nonce));
+    let s = keccak256(&m);
+    core::array::from_fn(|i| {
+        let mut b = [0u8; 41];
+        b[0] = TAG_BLOCK;
+        b[1..33].copy_from_slice(&s);
+        b[33..].copy_from_slice(&((i / 8) as u64).to_be_bytes());
+        let block = keccak256(&b);
+        let w = u32::from_le_bytes(block[4 * (i % 8)..4 * (i % 8) + 4].try_into().unwrap());
+        w & ((1 << 21) - 1)
+    })
+}
+
+/// The 17 query positions of a verifier trace.
+fn trace_positions(t: &trace::Trace) -> [u32; 17] {
+    core::array::from_fn(|q| t.get(&format!("q.{q}.pos")).unwrap().parse().unwrap())
+}
+
+/// Returns a recorded nonce, checking the prover asks from `start` and the nonce is valid; keeps
+/// the query site's transcript state.
+struct ReplayFrom {
+    nonce: u64,
+    start: u64,
+    state: Mutex<Option<[u8; 32]>>,
+}
+
+impl ReplayFrom {
+    fn new(nonce: u64, start: u64) -> Self {
+        Self {
+            nonce,
+            start,
+            state: Mutex::new(None),
+        }
+    }
+}
+
+impl PowGrinder for ReplayFrom {
+    fn grind(&self, state: &[u8; 32], bits: u32, start: u64) -> Option<u64> {
+        assert_eq!(start, self.start, "query PoW start");
+        assert!(
+            pow_valid(state, bits, self.nonce),
+            "recorded nonce {} is not valid for {bits} bits",
+            self.nonce
+        );
+        *self.state.lock().unwrap() = Some(*state);
+        Some(self.nonce)
+    }
+}
+
+/// The replayed stage proved with query nonce `nonce` from start `start`, and the query site's
+/// transcript state.
+fn prove_dup(nonce: u64, start: u64) -> (SuccinctReceipt<ReceiptClaim>, [u8; 32]) {
+    let grinder = Arc::new(ReplayFrom::new(nonce, start));
+    let receipt = with_noise_seed32(NOISE_SEED, || {
+        identity_keccak_with_pow_start(&inner(), Some(grinder.clone()), start).unwrap()
+    });
+    let state = grinder.state.lock().unwrap().unwrap();
+    (receipt, state)
+}
+
+/// Prints the I-DUP search's input: the query site's transcript state of the replayed stage,
+/// checked to give the trace's positions for [QUERY_NONCE] and [QUERY_NONCE_2] through
+/// [query_positions], and the CPU grinder's nonces from a few starts (for the GPU search's
+/// known answers: its nonce order and start rules must be [grind_cpu]'s).
+#[test]
+#[ignore = "prints the I-DUP search input; grinds about 2^29 nonces on the CPU"]
+fn print_dup_search_input() {
+    let ctx = VerifierContext::keccak_identity();
+    let mut state = None;
+    for (nonce, start) in [(QUERY_NONCE, 0), (QUERY_NONCE_2, QUERY_NONCE + 1)] {
+        let (receipt, s) = prove_dup(nonce, start);
+        let (res, t) = trace::with_trace(|| receipt.verify_integrity_with_context(&ctx));
+        res.unwrap();
+        assert_eq!(t.get("pow.query.state"), Some(hex::encode(s).as_str()));
+        let p = trace_positions(&t);
+        assert_eq!(p, query_positions(&s, nonce));
+        println!("DUP_INPUT nonce {nonce} positions {p:?}");
+        assert_eq!(*state.get_or_insert(s), s);
+    }
+    let s = state.unwrap();
+    println!("DUP_INPUT state {}", hex::encode(s));
+    let p = risc0_core::field::baby_bear::P as u64;
+    for (bits, start) in [
+        (24, 0),
+        (24, QUERY_NONCE + 1),
+        (24, (5 << 32) | (p - 100_000)),
+        (24, ((p - 1) << 32) | (p - 100_000)),
+        (24, (7 << 32) | 0xffff_fff0),
+        (24, ((p + 3) << 32) | 12_345),
+        (28, QUERY_NONCE + 1),
+    ] {
+        println!(
+            "DUP_KAT bits {bits} start {start} nonce {}",
+            grind_cpu(&s, bits, start)
+        );
+    }
+}
+
+/// The seal of `c`: the replayed stage with its nonce as the query PoW start.
+fn prove_dup_case(c: &DupCase) -> SuccinctReceipt<ReceiptClaim> {
+    let (receipt, state) = prove_dup(c.nonce, c.nonce);
+    assert_eq!(hex::encode(state), DUP_SEARCH_STATE);
+    receipt
+}
+
+fn dup_case(name: &str) -> &'static DupCase {
+    DUP_CASES.iter().find(|c| c.name == name).unwrap()
+}
+
+/// An honest seal whose query positions repeat is accepted, with both copies of the repeated
+/// position verified, each at its own query index.
+fn check_dup(c: &DupCase) {
+    let receipt = prove_dup_case(c);
+    let seal = &receipt.seal;
+    assert_eq!(seal.len(), 3_827 + 17 * 1_107);
+    assert_eq!(((seal[3_825] as u64) << 32) | seal[3_826] as u64, c.nonce);
+    let state: [u8; 32] = hex::decode(DUP_SEARCH_STATE).unwrap().try_into().unwrap();
+    let p = query_positions(&state, c.nonce);
+    let pairs: Vec<(usize, usize)> = (0..17)
+        .flat_map(|a| (a + 1..17).map(move |b| (a, b)))
+        .filter(|&(a, b)| p[a] == p[b])
+        .collect();
+    assert_eq!(pairs, [c.queries], "{}", c.name);
+    let (i, j) = c.queries;
+    assert_eq!(p[i], c.position);
+    // One position, one opening: the two query blocks are equal.
+    let block = |q: usize| &seal[3_827 + q * 1_107..3_827 + (q + 1) * 1_107];
+    assert_eq!(block(i), block(j));
+
+    let ctx = VerifierContext::keccak_identity();
+    let (res, t) = trace::with_trace(|| receipt.verify_integrity_with_context(&ctx));
+    res.unwrap();
+    assert_eq!(t.site, None);
+    assert_eq!(trace_positions(&t), p);
+    assert_eq!(t.get("pow.query.state"), Some(DUP_SEARCH_STATE));
+    for q in [i, j] {
+        let last = t.get(&format!("q.{q}.goal.2"));
+        assert!(last.is_some());
+        assert_eq!(last, t.get(&format!("q.{q}.final")));
+    }
+    for key in ["deep", "goal.0", "goal.1", "goal.2", "final"] {
+        assert_eq!(
+            t.get(&format!("q.{i}.{key}")),
+            t.get(&format!("q.{j}.{key}"))
+        );
+    }
+    println!(
+        "{}: nonce {} (rank {}), queries {i} and {j} at position {}, accepted",
+        c.name, c.nonce, c.rank, c.position
+    );
+
+    // Each copy is verified on its own: a word changed in either one fails at that query.
+    for q in [i, j] {
+        for (at, tree) in [(QUERY_DATA_LEAF, "data"), (QUERY_LAST_WORD, "fri2")] {
+            let mut bad = receipt.clone();
+            bad.seal[3_827 + q * 1_107 + at] ^= 1;
+            let (res, t) = trace::with_trace(|| bad.verify_integrity_with_context(&ctx));
+            assert_eq!(
+                res,
+                Err(VerificationError::InvalidProof),
+                "query {q} {tree}"
+            );
+            assert_eq!(t.site, Some(format!("merkle({tree},{q})")));
+        }
+    }
+}
+
+/// `I-DUP` (App. F.3): queries 5 and 16 open the same position.
+#[test]
+fn injected_dup() {
+    check_dup(dup_case("I-DUP"));
+}
+
+/// Writes each I-DUP case's seal (`<case>.seal`, LE words) and manifest entry (`<case>.json`)
+/// to `RISC0_INJECTED_OUT`.
+#[test]
+#[ignore = "writes files; set RISC0_INJECTED_OUT"]
+fn write_dup_seals() {
+    use sha2::Digest as _;
+    let out = std::path::PathBuf::from(std::env::var("RISC0_INJECTED_OUT").unwrap());
+    std::fs::create_dir_all(&out).unwrap();
+    let state: [u8; 32] = hex::decode(DUP_SEARCH_STATE).unwrap().try_into().unwrap();
+    for c in DUP_CASES {
+        let receipt = prove_dup_case(c);
+        receipt
+            .verify_integrity_with_context(&VerifierContext::keccak_identity())
+            .unwrap();
+        let bytes = receipt.get_seal_bytes();
+        std::fs::write(out.join(format!("{}.seal", c.name)), &bytes).unwrap();
+        let (i, j) = c.queries;
+        let entry = serde_json::json!({
+            "case": c.name,
+            "kind": "prover",
+            "injection": "none (honest; two query positions are equal)",
+            "seal": format!("{}.seal", c.name),
+            "seal_sha256": hex::encode(sha2::Sha256::digest(&bytes)),
+            "noise_seed": String::from_utf8_lossy(&NOISE_SEED),
+            "query_pow_state": DUP_SEARCH_STATE,
+            "query_pow_start": c.nonce,
+            "query_nonce": c.nonce,
+            "query_nonce_hi_lo": [c.nonce >> 32, c.nonce & 0xffff_ffff],
+            "search_start": QUERY_NONCE + 1,
+            "search_rank": c.rank,
+            "positions": query_positions(&state, c.nonce).to_vec(),
+            "repeated_queries": [i, j],
+            "repeated_position": c.position,
+            "claim_digest": hex::encode(receipt.claim.digest().as_bytes()),
+            "rust_verdict": "accept",
+        });
+        std::fs::write(
+            out.join(format!("{}.json", c.name)),
+            serde_json::to_string_pretty(&entry).unwrap(),
+        )
+        .unwrap();
+        println!("{}: {entry}", c.name);
     }
 }
