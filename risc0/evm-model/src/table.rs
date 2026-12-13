@@ -28,8 +28,9 @@ pub struct CodeTable {
     levels: Vec<Vec<Digest>>,
 }
 
-/// Where the level-16 table is read from unless a caller says otherwise.
-pub const DEFAULT_PATH: &str = "/home/user/build/pq-impl/seals/code-level16.bin";
+/// Where the level-16 table is read from unless a caller or `RISC0_EVM_MODEL_CODE_TABLE` says otherwise
+/// (relative to the working directory).
+pub const DEFAULT_PATH: &str = "code-level16.bin";
 
 impl CodeTable {
     /// From 65,536 × 32 bytes (level 16 in index order); fails unless it hashes to

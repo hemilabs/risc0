@@ -359,8 +359,8 @@ const QUERY_NONCE_2: u64 = 9_529_537_200;
 /// The query site's transcript state of the replayed stage (`print_dup_search_input`).
 const DUP_SEARCH_STATE: &str = "1fc699f232d6a93f7ac58813e318daa2a32000bd9660887530417def6ac81ebf";
 
-/// An I-DUP seal: a query nonce whose 17 positions repeat, found by the GPU search of
-/// VALIDATION-V10 (successive valid nonces from `QUERY_NONCE + 1`), proved as the query PoW start.
+/// An I-DUP seal: a query nonce whose 17 positions repeat, found by a GPU search of successive
+/// valid nonces from `QUERY_NONCE + 1`, proved as the query PoW start.
 struct DupCase {
     name: &'static str,
     /// The query nonce, and its rank among the valid nonces from `QUERY_NONCE + 1`.

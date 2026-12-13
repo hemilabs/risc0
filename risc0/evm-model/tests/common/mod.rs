@@ -23,25 +23,26 @@ use risc0_evm_model::{seal::words_of, table::CodeTable};
 use risc0_zkp::{fault, verify::trace};
 use risc0_zkvm::{ReceiptClaim, SuccinctReceipt, VerifierContext};
 
-/// The k1 corpus: `RISC0_K1_SEALS_DIR` (k1-NNN.seal and .receipt.bincode, code-level16.bin;
-/// default the V3 seals) and `RISC0_K1_LOCAL_SEALS` (seal_N.bin of the inner receipt of
-/// k1-000; default the V4 prototype's).
-pub fn seals_dir() -> PathBuf {
-    std::env::var("RISC0_K1_SEALS_DIR")
-        .unwrap_or_else(|_| "/home/user/build/pq-impl/seals".into())
+/// The k1 corpus, which is not checked in: `RISC0_K1_SEALS_DIR` (k1-NNN.seal and
+/// .receipt.bincode, code-level16.bin), `RISC0_K1_LOCAL_SEALS` (seal_N.bin of the inner receipt
+/// of k1-000) and `RISC0_INJECTED_SEALS_DIR` (the injected seals and their manifest). The corpus
+/// tests are `#[ignore]`d; they need these set.
+fn corpus_dir(var: &str) -> PathBuf {
+    std::env::var(var)
+        .unwrap_or_else(|_| panic!("set {var} to run the corpus tests"))
         .into()
+}
+
+pub fn seals_dir() -> PathBuf {
+    corpus_dir("RISC0_K1_SEALS_DIR")
 }
 
 pub fn local_seals_dir() -> PathBuf {
-    std::env::var("RISC0_K1_LOCAL_SEALS")
-        .unwrap_or_else(|_| "/home/user/build/pq-impl/sol/seals-local".into())
-        .into()
+    corpus_dir("RISC0_K1_LOCAL_SEALS")
 }
 
 pub fn injected_dir() -> PathBuf {
-    std::env::var("RISC0_INJECTED_SEALS_DIR")
-        .unwrap_or_else(|_| "/home/user/build/pq-impl/seals/injected".into())
-        .into()
+    corpus_dir("RISC0_INJECTED_SEALS_DIR")
 }
 
 pub fn table() -> CodeTable {

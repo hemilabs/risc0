@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The registry encoding CST-R (§4.1, App. C.1, C.2, C.6) as the codec
-//! (`/home/user/build/pq-impl/codec/cstr.py`, V3) defines it: the 14,384-byte fixed part, and
+//! (the CST-R reference codec, `cstr.py`) defines it: the 14,384-byte fixed part, and
 //! per chunk the leaf region (1,312 B per masked query, slot order), the code siblings to level
 //! 16 (160 B per query) and the six non-code trees' multiproof streams (level by level, the
 //! missing siblings of the set of distinct indices in ascending order). [encode_session]
