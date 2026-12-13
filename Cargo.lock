@@ -6165,6 +6165,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pq-bits"
+version = "0.1.0"
+dependencies = [
+ "risc0-circuit-keccak",
+ "risc0-circuit-recursion",
+ "risc0-circuit-rv32im",
+ "risc0-zkp",
+ "sha2",
+]
+
+[[package]]
 name = "precomputed-hash"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
