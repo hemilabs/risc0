@@ -373,14 +373,24 @@ struct DupCase {
 
 /// `I-DUP`: the search's first repeat. It involves query 16, the case App. E.2's miner re-grinds
 /// (anyone could copy the published opening of query 5 into the withheld one), which the
-/// verifier must still accept.
-const DUP_CASES: &[DupCase] = &[DupCase {
-    name: "I-DUP",
-    nonce: 78_847_094_861_051,
-    rank: 8_631,
-    queries: (5, 16),
-    position: 102_676,
-}];
+/// verifier must still accept. `I-DUP-2`: the first repeat within queries 0..15 after it, a seal
+/// a miner publishes.
+const DUP_CASES: &[DupCase] = &[
+    DupCase {
+        name: "I-DUP",
+        nonce: 78_847_094_861_051,
+        rank: 8_631,
+        queries: (5, 16),
+        position: 102_676,
+    },
+    DupCase {
+        name: "I-DUP-2",
+        nonce: 109_535_173_085_956,
+        rank: 12_044,
+        queries: (12, 15),
+        position: 348_020,
+    },
+];
 
 /// Word offsets in a query's seal block (1,107 words): the data leaf's first word and the
 /// block's last word (the last FRI tree's path).
@@ -566,6 +576,12 @@ fn check_dup(c: &DupCase) {
 #[test]
 fn injected_dup() {
     check_dup(dup_case("I-DUP"));
+}
+
+/// `I-DUP-2`: queries 12 and 15 open the same position.
+#[test]
+fn injected_dup_2() {
+    check_dup(dup_case("I-DUP-2"));
 }
 
 /// Writes each I-DUP case's seal (`<case>.seal`, LE words) and manifest entry (`<case>.json`)
