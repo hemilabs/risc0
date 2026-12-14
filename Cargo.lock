@@ -7171,6 +7171,7 @@ dependencies = [
  "hex",
  "rayon",
  "risc0-circuit-recursion",
+ "risc0-evm-model",
  "risc0-zkp",
  "risc0-zkvm",
  "serde_json",

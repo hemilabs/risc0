@@ -7,9 +7,9 @@
 # of HOOK_WORDS (split at `-` and `_`), so a renamed or new hook is caught too. HOOKS today:
 # risc0-zkp's `fault-injection` (fault injection, PoW-check ablation), `trace` and
 # `circuit_debug` (the verifier reads the DEEP point from the seal), risc0-circuit-recursion's
-# `fault-injection` (fixed ZK noise), risc0-zkvm's `trace` and `circuit_debug`, and
-# risc0-bigint2's `circuit_debug`; the words add the `witgen_debug` forwarders (prover-side
-# diagnostics).
+# `fault-injection` (fixed ZK noise), risc0-zkvm's `trace` and `circuit_debug`, risc0-bigint2's
+# `circuit_debug`, and risc0-evm-model's `test-hooks` (the model's ablated checks and forced
+# encodings); the words add the `witgen_debug` forwarders (prover-side diagnostics).
 #
 # Two checks:
 # 1. static, over `cargo metadata` (so for every feature combination and every target): no
@@ -35,6 +35,7 @@ HOOKS=(
   'risc0-circuit-recursion:fault-injection'
   'risc0-zkvm:trace|circuit_debug'
   'risc0-bigint2:circuit_debug'
+  'risc0-evm-model:test-hooks'
 )
 # Words that make a workspace package's feature a hook.
 HOOK_WORDS='fault|inject|injection|ablate|ablation|ablated|trace|debug|hook|hooks|insecure|unsound|bypass|unchecked'

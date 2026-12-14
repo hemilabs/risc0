@@ -450,14 +450,22 @@ pub fn decode_session(fixed: &[u8], chunks: &[(u64, Vec<u8>)], table: &CodeTable
 // ------------------------------------------------------------------- forced encodings (F.3)
 
 /// Options that write what the encoder refuses (App. F.3's encoding-level negatives, the
-/// statement negatives' forced encodings).
+/// statement negatives' forced encodings). Outside this crate only [Force::default] (refuse)
+/// can be built, unless the `test-hooks` feature (a test hook, which only this crate's tests
+/// enable) makes the fields public.
 #[derive(Clone, Debug, Default)]
 pub struct Force {
     /// Encode a seal whose po2 word is not 17 (`I-PO2`: 17 is inserted, so its transcript
     /// replays with 17).
+    #[cfg(feature = "test-hooks")]
     pub any_po2: bool,
+    #[cfg(not(feature = "test-hooks"))]
+    pub(crate) any_po2: bool,
     /// Encode a seal whose even `out[0..16]` words are not the inner root (`N-ROOT`).
+    #[cfg(feature = "test-hooks")]
     pub any_root: bool,
+    #[cfg(not(feature = "test-hooks"))]
+    pub(crate) any_root: bool,
 }
 
 /// The first full limb (from `from`, `limbs` of them, at `b[o..]`) whose top digit w keeps

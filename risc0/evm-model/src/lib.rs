@@ -13,7 +13,11 @@
 // limitations under the License.
 
 //! `risc0-evm-model`: a Rust model of the Solidity verifier of the Keccak identity stage
-//! (risc0-full-plan §4, §5, App. B.3, C.1–C.6, F.2), test tooling only (`publish = false`).
+//! (risc0-full-plan §4, §5, App. B.3, C.1–C.6, F.2), not published (`publish = false`). It is
+//! test tooling, and zk-miner's release builds link its codec ([codec]: the seal's encoding for
+//! Facts and the watcher's decode) and its verdict with Facts' checks (the default [facts::Opts]);
+//! the knobs that ablate checks or force refused encodings need the `test-hooks` feature, which
+//! only its tests enable.
 //!
 //! It mirrors the Solidity structure rather than the Rust verifier's: the registry encoding
 //! CST-R with multiproofs ([codec]); the session split ([facts::Facts::open_session] over the

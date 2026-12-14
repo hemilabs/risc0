@@ -46,6 +46,7 @@ expect_hook trace -p risc0-r0vm --features risc0-zkvm/trace
 expect_hook circuit_debug -p risc0-zkp --features circuit_debug
 expect_hook circuit_debug -p risc0-zkvm --features circuit_debug
 expect_hook circuit_debug -p risc0-bigint2 --features circuit_debug
+expect_hook test-hooks -p risc0-evm-model --features test-hooks
 # Not in the list: caught by its name.
 expect_hook witgen_debug -p risc0-zkvm --features witgen_debug
 # zk-miner's metal build with a hook on one of the crates it links.

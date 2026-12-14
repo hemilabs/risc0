@@ -30,7 +30,8 @@
 //!     the model's trace (risc0_zkp::verify::trace keys)
 //! risc0-evm-model force <seal> <case> --out <dir> [--no-regrind]
 //!     an encoding-level negative of App. F.3 (I-NONCANON-*, I-PO2, I-HALF), PoW sites after the
-//!     change re-ground so the case reaches its own check
+//!     change re-ground so the case reaches its own check (a test hook: built with
+//!     `--features test-hooks` only)
 //! ```
 //! Every command takes `--table <code-level16.bin>` (default: `RISC0_EVM_MODEL_CODE_TABLE` or
 //! the corpus path).
@@ -39,13 +40,18 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use risc0_evm_model::{
-    codec::{self, apply_noncanon, Force, Noncanon, Session},
+    codec::{self, Session},
     consts::*,
     facts::{run_session, Opts, Verdict},
-    field::mont_encode,
-    seal::{words_of, Seal},
+    seal::words_of,
     table::CodeTable,
     trace::Trace,
+};
+#[cfg(feature = "test-hooks")]
+use risc0_evm_model::{
+    codec::{apply_noncanon, Force, Noncanon},
+    field::mont_encode,
+    seal::Seal,
 };
 
 struct Args {
@@ -183,6 +189,7 @@ fn read_dir(dir: &Path) -> Result<Session> {
 
 /// An encoding-level negative of App. F.3 for `seal`: the forced encoding and the PoW sites
 /// re-ground after the change.
+#[cfg(feature = "test-hooks")]
 fn force(
     words: &[u32],
     case: &str,
@@ -336,6 +343,9 @@ fn main() -> Result<()> {
                 1
             });
         }
+        #[cfg(not(feature = "test-hooks"))]
+        "force" => bail!("force is a test hook: build with --features test-hooks"),
+        #[cfg(feature = "test-hooks")]
         "force" => {
             let (s, ground, rust) = force(&read_seal(&a.pos[0])?, &a.pos[1], &table, a.regrind)?;
             let dir = a.out.as_deref().context("--out")?;

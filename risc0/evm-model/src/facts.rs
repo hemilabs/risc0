@@ -131,12 +131,27 @@ impl core::fmt::Display for Revert {
 
 /// Test options: ablated PoW checks (the fuzzer's counterpart of
 /// `risc0_zkp::fault::with_pow_checks_ablated`), the replay's po2 value and statement checks
-/// (for re-grinding a forced encoding as Rust's transcript sees it).
+/// (for re-grinding a forced encoding as Rust's transcript sees it). Outside this crate only
+/// [Opts::default] (Facts' checks) can be built, unless the `test-hooks` feature (a test hook,
+/// which only this crate's tests enable) makes the fields public; the encoder replays
+/// transcripts with its own.
 #[derive(Clone, Copy, Debug)]
 pub struct Opts {
+    /// The PoW checks at sites A, B and the query site not made.
+    #[cfg(feature = "test-hooks")]
     pub ablate_pow: [bool; 3],
+    #[cfg(not(feature = "test-hooks"))]
+    pub(crate) ablate_pow: [bool; 3],
+    /// The statement's half-word checks not made.
+    #[cfg(feature = "test-hooks")]
     pub skip_statement: bool,
+    #[cfg(not(feature = "test-hooks"))]
+    pub(crate) skip_statement: bool,
+    /// The po2 the transcript absorbs (canonical form).
+    #[cfg(feature = "test-hooks")]
     pub po2_canon: u32,
+    #[cfg(not(feature = "test-hooks"))]
+    pub(crate) po2_canon: u32,
 }
 
 impl Default for Opts {
