@@ -26,7 +26,9 @@ use risc0_binfmt::{read_sha_halfs, tagged_struct, Digestible};
 use risc0_circuit_keccak::KECCAK_CONTROL_ROOT;
 use risc0_circuit_recursion::{
     control_id::{ALLOWED_CONTROL_ROOT, MIN_LIFT_PO2, POSEIDON2_CONTROL_IDS, SHA256_CONTROL_IDS},
-    control_id_keccak256::KECCAK_IDENTITY_CONTROL_ROOT,
+    control_id_keccak256::{
+        KECCAK_IDENTITY_CONTROL_ID, KECCAK_IDENTITY_CONTROL_ROOT, KECCAK_IDENTITY_PO2,
+    },
     CircuitImpl, CIRCUIT,
 };
 use risc0_core::field::baby_bear::BabyBearElem;
@@ -44,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     claim::Unknown,
     receipt::{
-        merkle::{MerkleGroup, MerkleProof},
+        merkle::{MerkleGroup, MerkleProof, ALLOWED_CODE_MERKLE_DEPTH},
         VerifierContext,
     },
     sha, MaybePruned,
@@ -152,11 +154,33 @@ impl<Claim> SuccinctReceipt<Claim> {
             .get(&self.hashfn)
             .ok_or(VerificationError::InvalidHashSuite)?;
 
-        let check_code = |_, &control_id: &Digest| -> Result<(), VerificationError> {
+        let keccak_identity = *stark_params == StarkParams::K1;
+        let check_code = |po2: u32, &control_id: &Digest| -> Result<(), VerificationError> {
             // Ensure that the control_id decoded from the seal matches the one in the
             // SuccinctReceipt metadata.
             if control_id != self.control_id {
                 return Err(VerificationError::ControlVerificationError { control_id });
+            }
+
+            // The k1 protocol proves one program at one po2, as the on-chain verifier pins
+            // both: the Keccak identity stage's control ID at its po2, included as leaf 0 of
+            // the depth-8 control group (the single-leaf group of the control root).
+            if keccak_identity {
+                let proof = &self.control_inclusion_proof;
+                if control_id != KECCAK_IDENTITY_CONTROL_ID
+                    || po2 as usize != KECCAK_IDENTITY_PO2
+                    || proof.index != 0
+                    || proof.digests.len() != ALLOWED_CODE_MERKLE_DEPTH
+                {
+                    tracing::debug!(
+                        "k1 receipt with control ID {control_id} at po2 {po2} (inclusion index \
+                         {}, {} siblings); the Keccak identity stage is {KECCAK_IDENTITY_CONTROL_ID} \
+                         at po2 {KECCAK_IDENTITY_PO2}, index 0, {ALLOWED_CODE_MERKLE_DEPTH} siblings",
+                        proof.index,
+                        proof.digests.len(),
+                    );
+                    return Err(VerificationError::ControlVerificationError { control_id });
+                }
             }
 
             self.control_inclusion_proof

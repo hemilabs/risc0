@@ -33,16 +33,15 @@ seal.*   | format            | refusal(word>=P)
 seal.*   | format            | refusal(length)
 # Pinned fields (even out[0..16] words, po2, code top layer, code path above level 16): Facts
 # inserts them, so the encoder refuses a seal whose words differ; Rust fails at the first
-# check the change reaches (the transcript's next PoW site, or the code check).
+# check the change reaches (the transcript's next PoW site, or the code check, which pins the
+# po2 to 17 as Facts does).
 seal.*   | pow(A)            | refusal(root)
-seal.*   | pow(A)            | refusal(po2)
+seal.*   | control_id        | refusal(po2)
 seal.*   | control_id        | refusal(code-top)
 seal.*   | merkle(code,*)    | refusal(code-path)
 # With the PoW checks ablated, a pinned field's change reaches the next check behind the site.
 seal.*   | ali               | refusal(root)
-seal.*   | ali               | refusal(po2)
 seal.*   | statement(root)   | refusal(root)
-seal.*   | merkle(*,*)       | refusal(po2)
 # Equal tree indices with different leaves in one chunk cannot be a multiproof; a multiproof
 # sends one copy of a sibling that several paths share (none of one another query's subtree
 # gives), so a seal whose copies differ is refused (decode(encode(s)) must be s).
@@ -58,8 +57,8 @@ seal.*   | merkle(*,*)       | refusal(code-path)
 seal.*   | statement(*)      | refusal(code-path)
 # A pinned word changed: one change in 256 passes an 8-bit site and fails at the next.
 seal.*   | pow(*)            | refusal(root)
-seal.*   | pow(*)            | refusal(po2)
-# po2 > 24, an even out word >= P: Rust's read fails first, the encoder's pinned check first.
+# po2 above the LDE domain's bound (23 under k1), an even out word >= P: Rust's read fails
+# first, the encoder's pinned check first.
 seal.*   | format            | refusal(po2)
 seal.*   | format            | refusal(root)
 # coeff_u[23] or the code leaf's column 7 nonzero (App. C.2): Rust fails where the change is

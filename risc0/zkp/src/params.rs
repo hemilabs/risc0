@@ -22,7 +22,8 @@ use alloc::vec::Vec;
 
 use crate::{
     adapter::{ProtocolInfo, K1_PROOF_SYSTEM_INFO, PROOF_SYSTEM_INFO},
-    FRI_FOLD, FRI_MIN_DEGREE, INV_RATE, QUERIES, QUOTIENT_SPLIT,
+    core::log2_ceil,
+    FRI_FOLD, FRI_MIN_DEGREE, INV_RATE, MAX_CYCLES_PO2, QUERIES, QUOTIENT_SPLIT,
 };
 
 /// The protocol parameters of one proof-system generation.
@@ -104,7 +105,19 @@ impl StarkParams {
         out
     }
 
-    /// Whether every parameter is in the range the prover and verifier implement.
+    /// The largest po2 a proof under these parameters can have over a field whose roots of
+    /// unity reach `2^max_rou_po2` ([risc0_core::field::RootsOfUnity::MAX_ROU_PO2]):
+    /// [MAX_CYCLES_PO2], or less where the LDE domain (`2^po2 * lde_inv_rate`) would outgrow
+    /// the field's roots of unity. Over BabyBear (`2^27`): 24 under [Self::V1], 23 under
+    /// [Self::K1].
+    pub fn max_po2(&self, max_rou_po2: usize) -> usize {
+        MAX_CYCLES_PO2.min(max_rou_po2.saturating_sub(log2_ceil(self.lde_inv_rate)))
+    }
+
+    /// Whether every parameter is in the range the prover and verifier implement: every FRI
+    /// round of a power-of-two degree divides it (each arity is at most the stop degree), and
+    /// each po2 up to [Self::max_po2] has its LDE domain's roots of unity. A verifier also
+    /// bounds the po2 a seal claims by [Self::max_po2] for its field.
     pub fn is_supported(&self) -> bool {
         matches!(self.lde_inv_rate, 4 | 8 | 16)
             && self.lde_inv_rate.is_multiple_of(QUOTIENT_SPLIT)
@@ -116,7 +129,7 @@ impl StarkParams {
             && self
                 .fri_arities
                 .iter()
-                .all(|a| a.is_power_of_two() && (2..=16).contains(a))
+                .all(|a| a.is_power_of_two() && (2..=16).contains(a) && *a <= self.fri_stop_degree)
             && self.fri_stop_degree.is_power_of_two()
     }
 }
@@ -139,6 +152,39 @@ mod tests {
         assert_eq!(v1.fri_round_arities(1 << 18), [16, 16, 16]);
         assert_eq!(v1.fri_round_arities(1 << 16), [16, 16]);
         assert!(v1.is_supported());
+    }
+
+    /// The po2 bound: the LDE domain of every po2 up to [StarkParams::max_po2] has a root of
+    /// unity over BabyBear, and the next po2's does not (under k1, po2 24 would need 2^28).
+    #[test]
+    fn max_po2_fits_the_roots_of_unity() {
+        use risc0_core::field::{baby_bear::BabyBearElem, RootsOfUnity};
+
+        let max_rou = <BabyBearElem as RootsOfUnity>::MAX_ROU_PO2;
+        assert_eq!(max_rou, 27);
+        assert_eq!(BabyBearElem::ROU_FWD.len(), max_rou + 1);
+        assert_eq!(BabyBearElem::ROU_REV.len(), max_rou + 1);
+        assert_eq!(StarkParams::V1.max_po2(max_rou), MAX_CYCLES_PO2);
+        assert_eq!(StarkParams::K1.max_po2(max_rou), 23);
+        for p in [StarkParams::V1, StarkParams::K1] {
+            let top = log2_ceil(p.lde_inv_rate << p.max_po2(max_rou));
+            assert!(top <= max_rou, "{:?}", p.info);
+            assert!(p.max_po2(max_rou) == MAX_CYCLES_PO2 || top == max_rou);
+            // Every po2 up to the bound folds without a remainder.
+            for po2 in 0..=p.max_po2(max_rou) {
+                let degree = p.fri_round_arities(1 << po2).iter().product::<usize>();
+                assert!((1usize << po2).is_multiple_of(degree));
+            }
+        }
+    }
+
+    #[test]
+    fn arity_above_the_stop_degree_is_unsupported() {
+        let mut p = StarkParams::K1;
+        p.fri_stop_degree = 8;
+        assert!(!p.is_supported());
+        p.fri_stop_degree = 16;
+        assert!(p.is_supported());
     }
 
     #[test]

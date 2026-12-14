@@ -68,7 +68,7 @@ use crate::{
     core::{digest::Digest, hash::HashSuite, log2_ceil},
     params::StarkParams,
     taps::TapSet,
-    MAX_CYCLES_PO2, QUOTIENT_SPLIT,
+    QUOTIENT_SPLIT,
 };
 
 // If true, enable tracing of verifier internals.
@@ -553,8 +553,11 @@ impl<'a, F: Field> Verifier<'a, F> {
         let (&[po2], &[]) = po2_elem.to_u32_words().split_at(1) else {
             unreachable!("po2 elem is larger than u32");
         };
-        if po2 as usize > MAX_CYCLES_PO2 {
-            tracing::error!("po2 in seal is larger than the max po2: {po2} > {MAX_CYCLES_PO2}");
+        // Bounded by MAX_CYCLES_PO2 and by the field's roots of unity: the LDE domain
+        // (2^po2 * lde_inv_rate) needs its generator (k1 over BabyBear: po2 23 at most).
+        let max_po2 = self.params.max_po2(<F::Elem as RootsOfUnity>::MAX_ROU_PO2);
+        if po2 as usize > max_po2 {
+            tracing::error!("po2 in seal is larger than the max po2: {po2} > {max_po2}");
             trace_fail!("format".into());
             return Err(VerificationError::ReceiptFormatError);
         }

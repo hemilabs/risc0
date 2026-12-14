@@ -195,6 +195,12 @@ impl<'a, H: Hal> Prover<'a, H> {
     pub fn set_po2(&mut self, po2: usize) {
         assert_eq!(self.po2, usize::MAX);
         assert_eq!(self.cycles, 0);
+        // The verifier's bound ([StarkParams::max_po2]): the LDE domain needs a root of unity.
+        let max_po2 = self.params.max_po2(<H::Elem as RootsOfUnity>::MAX_ROU_PO2);
+        assert!(
+            po2 <= max_po2,
+            "po2 {po2} is above {max_po2} under these parameters"
+        );
         self.po2 = po2;
         self.cycles = 1 << po2;
     }

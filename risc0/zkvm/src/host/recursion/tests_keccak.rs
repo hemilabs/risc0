@@ -26,18 +26,22 @@ use std::sync::{Arc, LazyLock, Mutex};
 use risc0_circuit_recursion::prove::with_noise_seed32;
 use risc0_zkp::{
     core::{
-        digest::digest,
-        hash::keccak::{pow_valid, KeccakHashSuite},
+        digest::{digest, Digest},
+        hash::{
+            keccak::{nonce_words, pow_hash, pow_valid, KeccakHashSuite, KeccakRng},
+            Rng as _,
+        },
     },
     fault,
+    params::StarkParams,
     prove::pow::{grind_cpu, PowGrinder},
-    verify::{trace, VerificationError},
+    verify::{trace, verify_with_params, VerificationError},
 };
 
 use super::{
     identity_keccak, identity_keccak_with_grinder, identity_keccak_with_pow_start,
     keccak_seal_bytes, MerkleGroup, KECCAK_IDENTITY_CONTROL_ID, KECCAK_IDENTITY_CONTROL_ROOT,
-    KECCAK_IDENTITY_SEAL_BYTES,
+    KECCAK_IDENTITY_PO2, KECCAK_IDENTITY_SEAL_BYTES,
 };
 use crate::{
     sha::Digestible, ReceiptClaim, SuccinctReceipt, SuccinctReceiptVerifierParameters,
@@ -337,13 +341,13 @@ fn dump_verifier_traces() {
 fn test_identity_keccak_rejects_tampered_seals() {
     let honest = &REPLAYED.seal;
     // (name, word, the failing site the trace names): a change to anything absorbed before a
-    // PoW site fails there (V1 finding 4) but for the code top layer (checked against the
-    // control ID first); an opening fails at its own tree and query.
+    // PoW site fails there (V1 finding 4) but for the po2 and the code top layer (checked with
+    // the control ID first); an opening fails at its own tree and query.
     let mut sites: Vec<(String, usize, String)> = [
         ("out[0]", 0, "pow(A)"),
         ("out[16] (claim)", 16, "pow(A)"),
         ("out[31]", 31, "pow(A)"),
-        ("po2", 32, "pow(A)"),
+        ("po2", 32, "control_id"),
         ("code top", 33, "control_id"),
         ("data top", 161, "pow(A)"),
         ("accum top", 289, "pow(A)"),
@@ -404,6 +408,252 @@ fn test_identity_keccak_rejects_tampered_seals() {
         assert_eq!(res, Err(VerificationError::ReceiptFormatError));
         assert_eq!(t.site.as_deref(), Some("format"));
     }
+}
+
+/// Seal layout of the fixed part (words): out, po2, the four group top layers (16 digests each
+/// at po2 >= 1), nonce A, `coeff_u` (659 extension elements), nonce B.
+const W_PO2: usize = 32;
+const W_CODE: usize = 33;
+const W_DATA: usize = 161;
+const W_ACCUM: usize = 289;
+const W_CHECK: usize = 417;
+
+fn digests_of(words: &[u32]) -> Vec<Digest> {
+    words
+        .chunks_exact(8)
+        .map(|c| Digest::from(<[u32; 8]>::try_from(c).unwrap()))
+        .collect()
+}
+
+fn tree_root(layer: &[Digest]) -> Digest {
+    let hashfn = KeccakHashSuite::new_suite().hashfn;
+    let mut layer = layer.to_vec();
+    while layer.len() > 1 {
+        layer = layer
+            .chunks_exact(2)
+            .map(|p| *hashfn.hash_pair(&p[0], &p[1]))
+            .collect();
+    }
+    layer[0]
+}
+
+/// The smallest valid nonce for `bits` at the transcript state, mixed in as the verifier does.
+fn grind_site(rng: &mut KeccakRng, bits: u32) -> [u32; 2] {
+    let state = rng.state();
+    let n = grind_cpu(&state, bits, 0);
+    rng.mix(&Digest::from(pow_hash(&state, n)));
+    nonce_words(n).unwrap()
+}
+
+/// A seal claiming `po2` with the code top layer `code` and the replayed seal's out words and
+/// other top layers: sites A and B ground for its own transcript and the constraint check
+/// satisfied (one check coefficient solved for `check == result`), so verification passes
+/// through site B; the FRI part is zeros up to a zero query nonce.
+fn forge_seal(po2: u32, code: &[Digest]) -> Vec<u32> {
+    use risc0_circuit_recursion::{CircuitImpl, CIRCUIT};
+    use risc0_core::field::{
+        baby_bear::{BabyBearElem, BabyBearExtElem},
+        Elem as _, ExtElem as _,
+    };
+    use risc0_zkp::adapter::{CircuitInfo, PolyExt, TapsProvider, K1_PROOF_SYSTEM_INFO};
+
+    let honest = &REPLAYED.seal;
+    let k1 = StarkParams::K1;
+    let hashfn = KeccakHashSuite::new_suite().hashfn;
+    let mut rng = KeccakRng::new();
+    rng.mix(&hashfn.hash_elem_slice(&K1_PROOF_SYSTEM_INFO.encode::<BabyBearElem>()));
+    rng.mix(&hashfn.hash_elem_slice(&CircuitImpl::CIRCUIT_INFO.encode::<BabyBearElem>()));
+    let mut seal = honest[..W_PO2].to_vec();
+    seal.push(po2);
+    let globals: Vec<BabyBearElem> = seal.iter().map(|&w| BabyBearElem::new_raw(w)).collect();
+    rng.mix(&hashfn.hash_elem_slice(&globals));
+    for d in code {
+        seal.extend_from_slice(d.as_words());
+    }
+    rng.mix(&tree_root(code));
+    seal.extend_from_slice(&honest[W_DATA..W_ACCUM]);
+    rng.mix(&tree_root(&digests_of(&honest[W_DATA..W_ACCUM])));
+    let mix: Vec<BabyBearElem> = (0..CircuitImpl::MIX_SIZE)
+        .map(|_| rng.random_elem())
+        .collect();
+    seal.extend_from_slice(&honest[W_ACCUM..W_CHECK]);
+    rng.mix(&tree_root(&digests_of(&honest[W_ACCUM..W_CHECK])));
+    let poly_mix = rng.random_ext_elem();
+    seal.extend_from_slice(&honest[W_CHECK..NONCE_A]);
+    rng.mix(&tree_root(&digests_of(&honest[W_CHECK..NONCE_A])));
+    seal.extend(grind_site(&mut rng, k1.site_a_pow_bits));
+    let z = rng.random_ext_elem();
+    // Tap values all zero; check coefficient 0 solved for the constraint check.
+    let num_taps = CIRCUIT.get_taps().tap_size();
+    let eval_u = vec![BabyBearExtElem::ZERO; num_taps];
+    let result = CIRCUIT
+        .poly_ext(&poly_mix, &eval_u, &[&globals[..W_PO2], &mix])
+        .tot;
+    let three = BabyBearExtElem::from_subfield(&BabyBearElem::new(3));
+    let vanish = (three * z).pow(1 << po2) - BabyBearExtElem::ONE;
+    let mut coeff_u = vec![BabyBearExtElem::ZERO; num_taps + 16];
+    coeff_u[num_taps] = result * vanish.inv();
+    for c in &coeff_u {
+        seal.extend(c.subelems().iter().map(|e| e.as_u32_montgomery()));
+    }
+    rng.mix(&hashfn.hash_ext_elem_slice(&coeff_u));
+    seal.extend(grind_site(&mut rng, k1.site_b_pow_bits));
+    // FRI top layers, final coefficients and the query nonce: zeros.
+    let top = |rows: usize| 8 * (1 << (rows.ilog2() as usize).saturating_sub(1).min(4));
+    let (mut domain, mut degree) = (k1.lde_inv_rate << po2, 1usize << po2);
+    for arity in k1.fri_round_arities(degree) {
+        domain /= arity;
+        degree /= arity;
+        seal.extend(vec![0; top(domain)]);
+    }
+    seal.extend(vec![0; 4 * degree + 2]);
+    seal
+}
+
+/// The po2 and code root the verifier hands to the code check for `seal` (the k1 protocol, no
+/// receipt-level check).
+fn code_check_input(seal: &[u32]) -> Option<(u32, Digest)> {
+    let suite = KeccakHashSuite::new_suite();
+    let seen = std::cell::Cell::new(None);
+    let _ = verify_with_params(
+        &StarkParams::K1,
+        &risc0_circuit_recursion::CIRCUIT,
+        &suite,
+        seal,
+        |po2, root| {
+            seen.set(Some((po2, *root)));
+            Err(VerificationError::InvalidProof)
+        },
+    );
+    seen.get()
+}
+
+/// A seal may claim no po2 whose LDE domain outgrows BabyBear's roots of unity: under k1 (rate
+/// 1/16) po2 24 needs a 2^28 domain. A seal claiming it, built to pass sites A and B and the
+/// constraint check, is a format error at the po2 read (no panic), even under a code check that
+/// accepts everything; po2 23 reads.
+#[test]
+fn test_identity_keccak_rejects_po2_above_the_domain_bound() {
+    let code = digests_of(&REPLAYED.seal[W_CODE..W_DATA]);
+    let seal = forge_seal(24, &code);
+    let suite = KeccakHashSuite::new_suite();
+    let open = |seal: &[u32]| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            verify_with_params(
+                &StarkParams::K1,
+                &risc0_circuit_recursion::CIRCUIT,
+                &suite,
+                seal,
+                |_, _| Ok(()),
+            )
+        }))
+        .expect("no panic")
+    };
+    assert_eq!(open(&seal), Err(VerificationError::ReceiptFormatError));
+    assert_eq!(code_check_input(&seal), None);
+    let (res, t) = trace_keccak(&seal);
+    assert_eq!(res, Err(VerificationError::ReceiptFormatError));
+    assert_eq!(t.site.as_deref(), Some("format"));
+    assert_eq!(t.get("po2"), Some("24"));
+    // po2 23 fits the domain: it reads and gets to the code check.
+    let seal = forge_seal(23, &code);
+    assert_eq!(
+        code_check_input(&seal),
+        Some((23, KECCAK_IDENTITY_CONTROL_ID))
+    );
+    assert_ne!(open(&seal), Err(VerificationError::ReceiptFormatError));
+}
+
+/// The k1 code check takes only the Keccak identity stage's control ID at its po2, with the
+/// depth-8, index-0 inclusion proof. A seal of the stage's code root at another po2, or of
+/// another node of the control group or of the code tree (each with an inclusion proof that
+/// reaches the control root), is refused at the code check; with every pin met, a forged seal
+/// gets past it to the query proof of work.
+#[test]
+fn test_identity_keccak_pins_control_id_and_po2() {
+    let hashfn = KeccakHashSuite::new_suite().hashfn;
+    let base = REPLAYED.clone();
+    let code = digests_of(&base.seal[W_CODE..W_DATA]);
+    let root = KECCAK_IDENTITY_CONTROL_ROOT;
+    let check = |receipt: &SuccinctReceipt<ReceiptClaim>| {
+        trace::with_trace(|| {
+            receipt.verify_integrity_with_context(&VerifierContext::keccak_identity())
+        })
+    };
+    let refused = |name: &str, receipt: &SuccinctReceipt<ReceiptClaim>| {
+        // The seal's code root and the receipt's control ID agree, and the inclusion proof
+        // reaches the control root: only the pins refuse it.
+        let (_, seal_root) = code_check_input(&receipt.seal).unwrap();
+        assert_eq!(seal_root, receipt.control_id, "{name}");
+        assert_eq!(
+            receipt
+                .control_inclusion_proof
+                .root(&receipt.control_id, hashfn.as_ref()),
+            root,
+            "{name}"
+        );
+        let (res, t) = check(receipt);
+        println!("{name}: {res:?} at {:?}", t.site);
+        assert!(
+            matches!(res, Err(VerificationError::ControlVerificationError { .. })),
+            "{name}: {res:?}"
+        );
+        assert_eq!(t.site.as_deref(), Some("control_id"), "{name}");
+    };
+
+    // Every pin met: past the code check (and sites A, B and the constraint check) to the
+    // query proof of work.
+    let mut r = base.clone();
+    r.seal = forge_seal(KECCAK_IDENTITY_PO2 as u32, &code);
+    let (res, t) = check(&r);
+    assert_eq!(
+        res,
+        Err(VerificationError::InvalidProofOfWork { site: "query" })
+    );
+    assert_eq!(t.site.as_deref(), Some("pow(query)"));
+
+    // The stage's code root at every other po2 up to the bound.
+    for po2 in (1..=23).filter(|&p| p != KECCAK_IDENTITY_PO2 as u32) {
+        let mut r = base.clone();
+        r.seal = forge_seal(po2, &code);
+        refused(&format!("po2 {po2}"), &r);
+    }
+    // The honest seal with only its po2 word changed.
+    for po2 in [1, 16, 18, 23] {
+        let mut r = base.clone();
+        r.seal[W_PO2] = po2;
+        refused(&format!("honest seal, po2 word {po2}"), &r);
+    }
+
+    // A node of the control group: N4 = the root of [ID, 0 x 15] (a 16-digest code top layer),
+    // with the honest proof's top 4 siblings, at po2 21.
+    let mut top = vec![Digest::ZERO; 16];
+    top[0] = KECCAK_IDENTITY_CONTROL_ID;
+    let n4 = tree_root(&top);
+    let mut r = base.clone();
+    r.seal = forge_seal(21, &top);
+    r.control_id = n4;
+    r.control_inclusion_proof.digests.drain(0..4);
+    refused("control group node N4, 4 siblings", &r);
+
+    // A node of the code tree: c2 = the root of the honest top layer's left half (a po2-0 seal
+    // has an 8-digest top layer), with a 9-sibling proof [c3, honest 8].
+    let c2 = tree_root(&code[..8]);
+    let c3 = tree_root(&code[8..]);
+    assert_eq!(*hashfn.hash_pair(&c2, &c3), KECCAK_IDENTITY_CONTROL_ID);
+    let mut r = base.clone();
+    r.seal = forge_seal(0, &code[..8]);
+    r.control_id = c2;
+    r.control_inclusion_proof.digests.insert(0, c3);
+    refused("code tree node c2, 9 siblings", &r);
+
+    // The honest receipt with another inclusion index whose low 8 bits are 0: the proof still
+    // reaches the root, and the receipt is refused.
+    let mut r = base.clone();
+    r.control_inclusion_proof.index = 256;
+    refused("inclusion index 256", &r);
+    r.control_inclusion_proof.index = 0;
+    check(&r).0.unwrap();
 }
 
 /// A wrong nonce at each proof-of-work site fails that site's check; a nonce word >= P is a
