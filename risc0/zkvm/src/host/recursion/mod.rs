@@ -26,7 +26,9 @@ pub(crate) mod prove;
 mod tests;
 // GPU builds refuse the `"keccak-256"` suite: only a CPU-only build proves the Keccak identity
 // stage. Its tests run there; CUDA, ROCm and Intel builds pin the refusal instead. A Metal build
-// chooses its recursion prover at run time, so it runs neither.
+// chooses its recursion prover at run time, so it runs neither: with Metal recursion on it
+// refuses the suite, and with it off (`RISC0_METAL=0` or `RISC0_METAL_SKIP=recursion`) it proves
+// the stage with the CPU prover (see `risc0_circuit_recursion::prove::recursion_prover`).
 #[cfg(test)]
 #[cfg(feature = "prove")]
 #[cfg(not(any(
