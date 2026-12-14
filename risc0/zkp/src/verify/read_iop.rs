@@ -96,10 +96,10 @@ impl<'a, F: Field> ReadIOP<'a, F> {
             trace_fail!("format".into());
             VerificationError::ReceiptFormatError
         })?;
-        let state = self
-            .rng
-            .pow_state()
-            .ok_or(VerificationError::InvalidHashSuite)?;
+        let state = self.rng.pow_state().ok_or_else(|| {
+            trace_fail!("suite".into());
+            VerificationError::InvalidHashSuite
+        })?;
         let hash = keccak::pow_hash(&state, nonce);
         trace_value!(
             alloc::format!("pow.{site}.state"),

@@ -57,7 +57,7 @@ pub struct Confirmed {
 pub const CONFIRMED: Confirmed = Confirmed {
     risc0: "3.1.0",
     circuits: "4.1.0",
-    root_sources_sha256: "b2186dd9493db2d7b4ba76326707ecd31f7316e77f6c193f0e8739f11480520b",
+    root_sources_sha256: "76dca3b9cca48a3cb6978890a44fc5f1891418fa15e762f6833f8d4764eae7f0",
     assumption_roots: &["ALLOWED_CONTROL_ROOT", "KECCAK_CONTROL_ROOT"],
 };
 

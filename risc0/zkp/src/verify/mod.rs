@@ -634,10 +634,15 @@ where
             params.info,
             suite.name
         );
-        trace_fail!("params".into());
         return Err(match e {
-            ParamsError::SuiteMismatch => VerificationError::InvalidHashSuite,
-            _ => VerificationError::ReceiptFormatError,
+            ParamsError::SuiteMismatch => {
+                trace_fail!("suite".into());
+                VerificationError::InvalidHashSuite
+            }
+            _ => {
+                trace_fail!("params".into());
+                VerificationError::ReceiptFormatError
+            }
         });
     }
     if seal.is_empty() {

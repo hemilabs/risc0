@@ -111,12 +111,13 @@ impl<Claim> SuccinctReceipt<Claim> {
     where
         Claim: risc0_binfmt::Digestible + core::fmt::Debug,
     {
-        let params = ctx
-            .succinct_verifier_parameters
-            .as_ref()
-            .ok_or(VerificationError::VerifierParametersMissing)?;
+        let params = ctx.succinct_verifier_parameters.as_ref().ok_or_else(|| {
+            trace_fail("params");
+            VerificationError::VerifierParametersMissing
+        })?;
 
         if params.digest::<sha::Impl>() != self.verifier_parameters {
+            trace_fail("params");
             return Err(VerificationError::VerifierParametersMismatch {
                 expected: params.digest::<sha::Impl>(),
                 received: self.verifier_parameters,
@@ -125,34 +126,43 @@ impl<Claim> SuccinctReceipt<Claim> {
 
         // Check that the proof system and circuit info strings match what is implemented by this
         // function. Info strings are used a version identifiers. This verify implementation
-        // supports two proof systems: the default one, and k1 for the Keccak identity stage,
-        // whose receipts use the "keccak-256" suite and no other receipt does. Every STARK
-        // parameter comes from the context's info string, never from the receipt (whose
-        // verifier parameters digest must equal the context's, above).
-        let stark_params = match StarkParams::for_info(&params.proof_system_info) {
-            Some(p) if (*p == StarkParams::K1) == (self.hashfn == KECCAK_SUITE_NAME) => p,
-            _ => {
-                return Err(VerificationError::ProofSystemInfoMismatch {
-                    expected: if self.hashfn == KECCAK_SUITE_NAME {
-                        K1_PROOF_SYSTEM_INFO
-                    } else {
-                        PROOF_SYSTEM_INFO
-                    },
-                    received: params.proof_system_info,
-                })
+        // supports two proof systems: the default one, and k1 for the Keccak identity stage.
+        // Every STARK parameter comes from the context's info string, never from the receipt
+        // (whose verifier parameters digest must equal the context's, above).
+        let stark_params = StarkParams::for_info(&params.proof_system_info).ok_or_else(|| {
+            trace_fail("params");
+            VerificationError::ProofSystemInfoMismatch {
+                expected: if self.hashfn == KECCAK_SUITE_NAME {
+                    K1_PROOF_SYSTEM_INFO
+                } else {
+                    PROOF_SYSTEM_INFO
+                },
+                received: params.proof_system_info,
             }
-        };
+        })?;
+        // Each generation pairs with one kind of hash suite: k1 receipts use "keccak-256" and no
+        // other receipt does.
+        if let Err(e) = stark_params.check(&self.hashfn) {
+            tracing::debug!(
+                "receipt hash function {} under {}: {e}",
+                self.hashfn,
+                params.proof_system_info
+            );
+            trace_fail("suite");
+            return Err(VerificationError::InvalidHashSuite);
+        }
         if params.circuit_info != CircuitImpl::CIRCUIT_INFO {
+            trace_fail("params");
             return Err(VerificationError::CircuitInfoMismatch {
                 expected: CircuitImpl::CIRCUIT_INFO,
                 received: params.circuit_info,
             });
         }
 
-        let suite = ctx
-            .suites
-            .get(&self.hashfn)
-            .ok_or(VerificationError::InvalidHashSuite)?;
+        let suite = ctx.suites.get(&self.hashfn).ok_or_else(|| {
+            trace_fail("suite");
+            VerificationError::InvalidHashSuite
+        })?;
 
         let keccak_identity = *stark_params == StarkParams::K1;
         let check_code = |po2: u32, &control_id: &Digest| -> Result<(), VerificationError> {
@@ -312,6 +322,13 @@ impl<Claim> SuccinctReceipt<Claim> {
             control_inclusion_proof: self.control_inclusion_proof,
         }
     }
+}
+
+/// Names the failing check in the verifier's trace (`risc0_zkp::verify::trace`; feature
+/// `trace`, and the tests).
+fn trace_fail(_site: &'static str) {
+    #[cfg(any(test, feature = "trace"))]
+    risc0_zkp::verify::trace::fail(|| _site.into());
 }
 
 /// Constructs the set of allowed control IDs, given a maximum cycle count as a po2.

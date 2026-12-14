@@ -33,13 +33,16 @@
 //! (the goal after round R's fold) and `q.Q.final` (the final polynomial at the query's point);
 //! the zkVM's statement adds `claim_digest`.
 //!
-//! Sites: `format` (a short or long seal, a field word ≥ P, a nonce word ≥ P, po2 too large),
-//! `merkle(tree,q)` (tree `accum`, `code`, `data`, `check`, `fri0`, `fri1`, `fri2`),
-//! `control_id`, `ali` (`check != result`), `pow(A)`, `pow(B)`, `pow(query)`, `deep(q)` (the DEEP
-//! value against the round-0 leaf), `fold(r,q)` (round r − 1's fold against round r's leaf),
-//! `final(q)` (the last fold against the final polynomial) and, in the zkVM's receipt check,
-//! `statement(root)`, `statement(half)` and `statement(claim)`. The first failing check is the
-//! site; checks are named where they fail, so a read error inside an opening is `format`.
+//! Sites: `params` (the verifier's parameters: not their info string's, or, in the zkVM's
+//! receipt check, missing or not the receipt's), `suite` (a hash suite the parameters do not
+//! pair with, or one the context lacks), `format` (an empty, short or long seal, a field word
+//! ≥ P, a nonce word ≥ P, po2 too large), `merkle(tree,q)` (tree `accum`, `code`, `data`,
+//! `check`, `fri0`, `fri1`, `fri2`), `control_id`, `ali` (`check != result`), `pow(A)`, `pow(B)`,
+//! `pow(query)`, `deep(q)` (the DEEP value against the round-0 leaf), `fold(r,q)` (round r − 1's
+//! fold against round r's leaf), `final(q)` (the last fold against the final polynomial) and, in
+//! the zkVM's receipt check, `statement(root)`, `statement(half)` and `statement(claim)`. The
+//! first failing check is the site; checks are named where they fail, so a read error inside an
+//! opening is `format`.
 
 use alloc::{
     format,

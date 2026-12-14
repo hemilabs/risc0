@@ -29,6 +29,7 @@ use risc0_zkp::{
         digest::{digest, Digest},
         hash::{
             keccak::{nonce_words, pow_hash, pow_valid, KeccakHashSuite, KeccakRng},
+            poseidon2::Poseidon2HashSuite,
             Rng as _,
         },
     },
@@ -206,20 +207,46 @@ fn test_recursion_identity_keccak() {
     let no_suite = VerifierContext::default()
         .with_succinct_verifier_parameters(SuccinctReceiptVerifierParameters::keccak_identity());
     assert!(!no_suite.suites.contains_key("keccak-256"));
-    assert_eq!(
-        receipt.verify_integrity_with_context(&no_suite),
-        Err(VerificationError::InvalidHashSuite)
-    );
+    let (res, t) = trace::with_trace(|| receipt.verify_integrity_with_context(&no_suite));
+    assert_eq!(res, Err(VerificationError::InvalidHashSuite));
+    assert_eq!(t.site.as_deref(), Some("suite"));
+    // A Keccak receipt under the default protocol (its parameters relabeled to match), and the
+    // Poseidon2 receipt under k1 (likewise): the suite does not pair with the protocol.
     let mut v1_params = SuccinctReceiptVerifierParameters::keccak_identity();
     v1_params.proof_system_info = risc0_zkp::adapter::PROOF_SYSTEM_INFO;
     let mut relabeled = receipt.clone();
     relabeled.verifier_parameters = v1_params.digest();
+    let v1_ctx = VerifierContext::keccak_identity().with_succinct_verifier_parameters(v1_params);
+    let (res, t) = trace::with_trace(|| relabeled.verify_integrity_with_context(&v1_ctx));
+    assert_eq!(res, Err(VerificationError::InvalidHashSuite));
+    assert_eq!(t.site.as_deref(), Some("suite"));
+    let mut k1_inner = inner.clone();
+    k1_inner.verifier_parameters = SuccinctReceiptVerifierParameters::keccak_identity().digest();
+    let mut k1_ctx = VerifierContext::keccak_identity();
+    k1_ctx
+        .suites
+        .insert("poseidon2".into(), Poseidon2HashSuite::new_suite());
+    let (res, t) = trace::with_trace(|| k1_inner.verify_integrity_with_context(&k1_ctx));
+    assert_eq!(res, Err(VerificationError::InvalidHashSuite));
+    assert_eq!(t.site.as_deref(), Some("suite"));
+    // An unknown protocol in the context, and receipt parameters other than the context's.
+    let mut k2 = SuccinctReceiptVerifierParameters::keccak_identity();
+    k2.proof_system_info = risc0_zkp::adapter::ProtocolInfo(*b"RISC0_STARK:k2__");
+    let mut k2_receipt = receipt.clone();
+    k2_receipt.verifier_parameters = k2.digest();
+    let k2_ctx = VerifierContext::keccak_identity().with_succinct_verifier_parameters(k2);
+    let (res, t) = trace::with_trace(|| k2_receipt.verify_integrity_with_context(&k2_ctx));
     assert!(matches!(
-        relabeled.verify_integrity_with_context(
-            &VerifierContext::keccak_identity().with_succinct_verifier_parameters(v1_params)
-        ),
+        res,
         Err(VerificationError::ProofSystemInfoMismatch { .. })
     ));
+    assert_eq!(t.site.as_deref(), Some("params"));
+    let (res, t) = trace::with_trace(|| inner.verify_integrity_with_context(&ctx));
+    assert!(matches!(
+        res,
+        Err(VerificationError::VerifierParametersMismatch { .. })
+    ));
+    assert_eq!(t.site.as_deref(), Some("params"));
     // Only Keccak identity receipts give seal bytes.
     keccak_seal_bytes(&inner).unwrap_err();
 }
