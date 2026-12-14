@@ -23,7 +23,7 @@ use risc0_zkp::{
     taps::{TapData, TapSet},
 };
 
-use crate::model::Circuit;
+use crate::{constraints::Constraints, model::Circuit};
 
 /// Error reading a tap file.
 #[derive(Debug, PartialEq, Eq)]
@@ -190,9 +190,13 @@ pub fn parse(src: &str) -> Result<TapSet<'static>, ParseError> {
     })
 }
 
-/// What the calculator reads from `taps` (`soundness::parameters`), and the check that the
-/// registers number accum + code + data.
-pub fn circuit(name: &'static str, taps: &TapSet) -> Result<Circuit, ParseError> {
+/// What the calculator reads from `taps` (`soundness::parameters`) and from the circuit's
+/// `constraints`, and the check that the registers number accum + code + data.
+pub fn circuit(
+    name: &'static str,
+    taps: &TapSet,
+    constraints: &Constraints,
+) -> Result<Circuit, ParseError> {
     let c = Circuit {
         name,
         w_accum: taps.group_size(REGISTER_GROUP_ACCUM),
@@ -203,6 +207,8 @@ pub fn circuit(name: &'static str, taps: &TapSet) -> Result<Circuit, ParseError>
             .map(|c| c.size())
             .max()
             .ok_or_else(|| ParseError("no combos".into()))?,
+        mix_degree: constraints.mix_degree,
+        max_degree: constraints.max_degree,
     };
     if c.n_trace_polys() != taps.reg_count {
         return err(format!(
@@ -241,6 +247,14 @@ pub const TAPSET: &TapSet = &TapSet::<'static> {
 };
 "#;
 
+    const MINI_CONSTRAINTS: Constraints = Constraints {
+        steps: 4,
+        constraints: 1,
+        mix_powers: 1,
+        mix_degree: 0,
+        max_degree: 1,
+    };
+
     #[test]
     fn parses_a_small_tap_file() {
         let t = parse(MINI).unwrap();
@@ -249,7 +263,7 @@ pub const TAPSET: &TapSet = &TapSet::<'static> {
             (t.taps[2].offset, t.taps[2].back, t.taps[2].skip),
             (0, 1, 2)
         );
-        let c = circuit("mini", &t).unwrap();
+        let c = circuit("mini", &t, &MINI_CONSTRAINTS).unwrap();
         assert_eq!(
             (c.w_accum, c.w_code, c.w_data, c.biggest_combo),
             (1, 1, 2, 2)
@@ -265,6 +279,6 @@ pub const TAPSET: &TapSet = &TapSet::<'static> {
         assert!(parse(&MINI.replace("tot_combo_backs: 3", "tot_combo_backs: 4")).is_err());
         assert!(parse(&MINI.replace("\"data\"", "\"other\"")).is_err());
         let t = parse(&MINI.replace("reg_count: 4", "reg_count: 5")).unwrap();
-        assert!(circuit("mini", &t).is_err());
+        assert!(circuit("mini", &t, &MINI_CONSTRAINTS).is_err());
     }
 }

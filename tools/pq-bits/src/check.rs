@@ -17,8 +17,9 @@
 //! `pq-bits check` fails when:
 //! * a label number exceeds the floor of its exact figure (the label would overclaim), or the
 //!   floor rose above it (the label must be re-issued);
-//! * a pinned constant changed (protocol parameters, tap-derived circuit parameters, po2s,
-//!   control roots and ID counts, the vendor calculator's constants);
+//! * a pinned constant changed (protocol parameters, tap-derived circuit parameters, the
+//!   constraint files' counts, po2s, control roots and ID counts, the vendor calculator's
+//!   constants), or a circuit's constraint degree exceeds what the check polynomial holds;
 //! * a figure changed at 0.1 bit, or the k1 stage binds an end-to-end figure;
 //! * the port no longer reproduces the vendor's own test values bit for bit;
 //! * the risc0 revision or a source defining the roots changed, or the guest library names an
@@ -56,7 +57,7 @@ pub struct Confirmed {
 pub const CONFIRMED: Confirmed = Confirmed {
     risc0: "3.1.0",
     circuits: "4.1.0",
-    root_sources_sha256: "e7a42721922d0bf0330db67f209d20443bbdec924169fce7a09816768df3b255",
+    root_sources_sha256: "b2186dd9493db2d7b4ba76326707ecd31f7316e77f6c193f0e8739f11480520b",
     assumption_roots: &["ALLOWED_CONTROL_ROOT", "KECCAK_CONTROL_ROOT"],
 };
 
@@ -129,6 +130,18 @@ pub const PINNED_CONSTANTS: &[(&str, &str)] = &[
         "circuit keccak (accum, code, data, biggest combo)",
         "1, 1, 1096, 4",
     ),
+    (
+        "circuit recursion (poly_mix degree, batched polynomials, constraint degree)",
+        "1779, 179, 5",
+    ),
+    (
+        "circuit rv32im (poly_mix degree, batched polynomials, constraint degree)",
+        "8009, 331, 5",
+    ),
+    (
+        "circuit keccak (poly_mix degree, batched polynomials, constraint degree)",
+        "15941, 1114, 5",
+    ),
     ("KECCAK_IDENTITY_PO2", "17"),
     ("RECURSION_PO2 (risc0-zkvm)", "18"),
     ("RECURSION_PO2 (risc0-circuit-keccak)", "18"),
@@ -150,26 +163,26 @@ pub const PINNED_CONSTANTS: &[(&str, &str)] = &[
 
 /// The pinned figures at 0.1 bit (`pq-bits pins` prints the current ones).
 pub const PINNED_FIGURES: &[(&str, &str)] = &[
-    ("recursion po2 17 k1", "99.9 | 95.5 (98.9) | 84.8 | 49.5 | 62.0 (m=3)"),
-    ("recursion po2 18 v1", "99.8 | 92.5 (98.0) | 78.9 | 46.0 | 46.8 (m=12)"),
-    ("rv32im po2 14 v1", "99.9 | 92.5 (98.1) | 84.2 | 47.8 | 48.1 (m=21)"),
-    ("rv32im po2 15 v1", "99.7 | 92.5 (98.0) | 83.1 | 47.7 | 47.8 (m=18)"),
-    ("rv32im po2 16 v1", "99.5 | 92.5 (98.0) | 81.8 | 47.4 | 47.4 (m=16)"),
-    ("rv32im po2 17 v1", "99.2 | 92.4 (97.8) | 80.3 | 46.7 | 47.0 (m=13)"),
+    ("recursion po2 17 k1", "99.9 | 95.5 (98.9) | 84.6 | 49.4 | 62.0 (m=3)"),
+    ("recursion po2 18 v1", "99.8 | 92.5 (98.0) | 78.8 | 45.9 | 46.8 (m=12)"),
+    ("rv32im po2 14 v1", "99.9 | 92.5 (98.1) | 84.1 | 47.8 | 48.1 (m=21)"),
+    ("rv32im po2 15 v1", "99.7 | 92.5 (98.0) | 83.0 | 47.7 | 47.8 (m=18)"),
+    ("rv32im po2 16 v1", "99.5 | 92.5 (98.0) | 81.7 | 47.4 | 47.4 (m=16)"),
+    ("rv32im po2 17 v1", "99.2 | 92.4 (97.8) | 80.2 | 46.7 | 47.0 (m=13)"),
     ("rv32im po2 18 v1", "98.6 | 92.4 (97.6) | 78.6 | 45.3 | 46.6 (m=12)"),
     ("rv32im po2 19 v1", "98.0 | 92.4 (97.2) | 76.8 | 43.5 | 46.1 (m=10)"),
-    ("rv32im po2 20 v1", "97.1 | 92.4 (96.7) | 74.9 | 41.6 | 45.5 (m=9)"),
-    ("rv32im po2 21 v1", "96.2 | 92.4 (96.0) | 72.9 | 39.6 | 44.9 (m=8)"),
-    ("rv32im po2 22 v1", "95.3 | 92.3 (95.2) | 71.0 | 37.6 | 44.3 (m=7)"),
+    ("rv32im po2 20 v1", "97.1 | 92.4 (96.7) | 74.9 | 41.5 | 45.5 (m=9)"),
+    ("rv32im po2 21 v1", "96.2 | 92.4 (96.0) | 72.9 | 39.5 | 44.9 (m=8)"),
+    ("rv32im po2 22 v1", "95.3 | 92.3 (95.2) | 71.0 | 37.5 | 44.2 (m=7)"),
     ("keccak po2 14 v1", "100.0 | 92.5 (98.1) | 81.0 | 47.7 | 47.8 (m=18)"),
     ("keccak po2 15 v1", "100.0 | 92.5 (98.1) | 80.0 | 47.5 | 47.5 (m=16)"),
     ("keccak po2 16 v1", "100.0 | 92.5 (98.1) | 79.0 | 46.8 | 47.1 (m=14)"),
     ("keccak po2 17 v1", "100.0 | 92.5 (98.1) | 77.9 | 45.5 | 46.6 (m=12)"),
-    ("keccak po2 18 v1", "100.0 | 92.5 (98.1) | 76.8 | 43.7 | 46.1 (m=10)"),
+    ("keccak po2 18 v1", "100.0 | 92.5 (98.1) | 76.7 | 43.7 | 46.1 (m=10)"),
     ("recursion po2 17 k1, query PoW not checked", "68.0 | 63.6 (66.9) | 53.6 | 33.2 | 33.7 (m=46)"),
-    ("recursion po2 17 k1, site A PoW not checked", "99.9 | 95.5 (98.9) | 79.0 | 49.5 | 62.0 (m=3)"),
-    ("recursion po2 17 k1, site B PoW not checked", "99.9 | 95.5 (98.9) | 79.5 | 41.5 | 57.1 (m=3)"),
-    ("end to end", "toy 95.3 (rv32im po2 22 v1); small-field toy (p) 92.3 (rv32im po2 22 v1); small-field toy (p^4) 95.2 (rv32im po2 22 v1); Conj. 8.4 71.0 (rv32im po2 22 v1); proven (m=16) 37.6 (rv32im po2 22 v1); proven (best m) 44.3 (rv32im po2 22 v1)"),
+    ("recursion po2 17 k1, site A PoW not checked", "99.9 | 95.5 (98.9) | 79.0 | 49.4 | 62.0 (m=3)"),
+    ("recursion po2 17 k1, site B PoW not checked", "99.9 | 95.5 (98.9) | 79.3 | 41.4 | 57.0 (m=3)"),
+    ("end to end", "toy 95.3 (rv32im po2 22 v1); small-field toy (p) 92.3 (rv32im po2 22 v1); small-field toy (p^4) 95.2 (rv32im po2 22 v1); Conj. 8.4 71.0 (rv32im po2 22 v1); proven (m=16) 37.5 (rv32im po2 22 v1); proven (best m) 44.2 (rv32im po2 22 v1)"),
 ];
 
 /// One figure line: toy | small-field over p (over p^4) | Conj. 8.4 | proven m=16 | best m.
@@ -362,6 +375,16 @@ pub fn constants() -> Result<Vec<(String, String)>, InputError> {
             ),
         );
     }
+    for c in CircuitId::ALL {
+        let x = c.circuit()?;
+        put(
+            format!(
+                "circuit {} (poly_mix degree, batched polynomials, constraint degree)",
+                c.name()
+            ),
+            format!("{}, {}, {}", x.mix_degree, x.batched_polys(), x.max_degree),
+        );
+    }
     put(
         "KECCAK_IDENTITY_PO2".into(),
         KECCAK_IDENTITY_PO2.to_string(),
@@ -521,6 +544,19 @@ pub fn run() -> Vec<String> {
         Ok(c) => compare("constant", PINNED_CONSTANTS, &c, &mut fails),
         Err(e) => fails.push(format!("constants: {e}")),
     }
+    // The model's degree bound holds every circuit's constraints.
+    for c in CircuitId::ALL {
+        match c.circuit() {
+            Ok(x) if x.max_degree > model::MAX_DEGREE => fails.push(format!(
+                "circuit {} has constraints of degree {}, above MAX_DEGREE {}",
+                c.name(),
+                x.max_degree,
+                model::MAX_DEGREE
+            )),
+            Ok(_) => {}
+            Err(e) => fails.push(format!("circuit {}: {e}", c.name())),
+        }
+    }
     compare("figure", PINNED_FIGURES, &summary.figure_pins(), &mut fails);
     for (w, _, at) in &summary.end_to_end {
         if at.ends_with(" k1") {
@@ -652,6 +688,14 @@ pub fn report() -> Result<String, InputError> {
             x.w_code,
             x.w_data,
             x.biggest_combo
+        );
+        s += &format!(
+            "  {} ({}): degree {} in poly_mix, {} batched polynomials, constraint degree {}\n",
+            c.name(),
+            c.constraint_file(),
+            x.mix_degree,
+            x.batched_polys(),
+            x.max_degree
         );
     }
     s += &format!(

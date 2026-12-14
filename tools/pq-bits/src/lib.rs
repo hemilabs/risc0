@@ -24,6 +24,10 @@
 //! operations in the vendor's order, and the tests require bit-equal results against
 //! `risc0_zkp::prove::soundness` for every circuit and po2; the figures are computed in `f64`.
 //!
+//! The figures take the counts the verifier makes where the vendor's calculator takes the trace
+//! columns (the ALI term's degree in `poly_mix`, the DEEP batching's function count; see
+//! [model]), read from the circuits' constraint files ([constraints]).
+//!
 //! The inputs ([inputs]) are the circuits' generated tap files, `StarkParams::V1` and
 //! `StarkParams::K1`, the programs under `ALLOWED_CONTROL_ROOT` (the inner root the stage
 //! re-proves; each lift program admits the rv32im circuit at its po2) and the assumption roots
@@ -36,6 +40,7 @@
 //! its exact figure.
 
 pub mod check;
+pub mod constraints;
 pub mod inputs;
 pub mod model;
 pub mod taps;

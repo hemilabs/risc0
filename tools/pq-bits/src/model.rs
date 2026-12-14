@@ -28,6 +28,14 @@
 //! | `deep` | `e_deep` | site A's 2^bits |
 //! | `ali` | `e_ali` | |
 //!
+//! The figures take the counts the verifier makes ([Counts::Verifier]), where the vendor's
+//! calculator uses the number of trace columns ([Counts::Vendor]): the ALI term's factor is the
+//! validity polynomial's degree in `poly_mix` (the constraints are mixed by powers of the one
+//! challenge, [Circuit::mix_degree]), and the DEEP batching mixes one power of its challenge per
+//! register and per check column ([Circuit::batched_polys] = registers + `QUOTIENT_SPLIT` ·
+//! `EXT_SIZE`), which is the batching factor's count and Conjecture 8.4's `l`. The vendor's own
+//! calculator has the same undercount; [vendor_f32] keeps its counts, bit for bit.
+//!
 //! Site A sits after the check root's commit and before the DEEP point `z`, so it divides only
 //! the term of `z`; site B after the commit of the DEEP evaluations and before the batching
 //! challenge, so only the batching term; the query site after the final coefficients' commit and
@@ -35,15 +43,17 @@
 
 use core::ops::{Add, Div, Mul, Sub};
 
-use risc0_zkp::{field::baby_bear, params::StarkParams};
+use risc0_zkp::{field::baby_bear, params::StarkParams, QUOTIENT_SPLIT};
 
 /// Extension degree of the BabyBear extension field the protocol samples from.
 pub const EXT_SIZE: usize = 4;
 
 /// The constraint degree bound the vendor's calculator uses (`max_degree = 5.0`, hard-coded
 /// there with "FIXME: get from circuit"). It is the bound the check polynomial's
-/// [risc0_zkp::QUOTIENT_SPLIT] = 4 parts allow: degree (d - 1)·n < 4n.
-pub const MAX_DEGREE: usize = 5;
+/// [risc0_zkp::QUOTIENT_SPLIT] = 4 parts allow: degree (d - 1)·n < 4n. Every circuit's own
+/// largest constraint degree ([Circuit::max_degree], from its constraint file) must be at most
+/// this (`pq-bits check`).
+pub const MAX_DEGREE: usize = QUOTIENT_SPLIT + 1;
 
 /// The vendor's Johnson parameter (`soundness::M`).
 pub const VENDOR_M: u32 = 16;
@@ -126,7 +136,7 @@ macro_rules! impl_real {
 impl_real!(f32);
 impl_real!(f64);
 
-/// What the calculator reads from a circuit's tap set.
+/// What the calculator reads from a circuit's tap set and constraint file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Circuit {
     /// Circuit name.
@@ -139,6 +149,10 @@ pub struct Circuit {
     pub w_data: usize,
     /// Most taps of one column (`combos().map(size).max()`).
     pub biggest_combo: usize,
+    /// Degree of the validity polynomial in `poly_mix` (the constraint file's, [crate::constraints]).
+    pub mix_degree: usize,
+    /// Largest degree of a constraint in the trace values (the constraint file's).
+    pub max_degree: usize,
 }
 
 impl Circuit {
@@ -146,6 +160,23 @@ impl Circuit {
     pub fn n_trace_polys(&self) -> usize {
         self.w_accum + self.w_code + self.w_data
     }
+
+    /// Functions the DEEP batching mixes, one power of its challenge each: every register and
+    /// every column of the check polynomial (`QUOTIENT_SPLIT` parts over the extension field).
+    pub fn batched_polys(&self) -> usize {
+        self.n_trace_polys() + QUOTIENT_SPLIT * EXT_SIZE
+    }
+}
+
+/// Which counts the ALI and DEEP-batching terms take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counts {
+    /// The vendor calculator's: the trace columns as the ALI factor and Conjecture 8.4's `l`,
+    /// and `columns + (MAX_DEGREE - 1) - 1/2` as the batching factor.
+    Vendor,
+    /// The verifier's: [Circuit::mix_degree] as the ALI factor, [Circuit::batched_polys] as
+    /// Conjecture 8.4's `l` and, less 1/2, as the batching factor.
+    Verifier,
 }
 
 /// The protocol parameters the model reads ([StarkParams] is non-exhaustive, so alternative
@@ -300,10 +331,15 @@ impl<R: Real> Terms<R> {
     }
 }
 
-/// The vendor's `Params` plus the protocol.
+/// The vendor's `Params` plus the protocol and the counts.
 struct Setup<R> {
     w_accum: R,
-    n_trace_polys: R,
+    /// The ALI factor.
+    ali_count: R,
+    /// The batching factor.
+    batch_factor: R,
+    /// Conjecture 8.4's `l`.
+    conj_l: R,
     max_degree: R,
     num_segment_polynomials: R,
     biggest_combo: R,
@@ -322,7 +358,7 @@ fn grind<R: Real>(bits: u32) -> R {
     R::from_f64(2f64.powi(-(bits as i32)))
 }
 
-fn setup<R: Real>(c: &Circuit, p: &Protocol, po2: usize) -> Setup<R> {
+fn setup<R: Real>(c: &Circuit, p: &Protocol, po2: usize, counts: Counts) -> Setup<R> {
     // `parameters()`, in its order.
     let w_accum = R::from_usize(c.w_accum);
     let n_trace_polys = {
@@ -332,6 +368,18 @@ fn setup<R: Real>(c: &Circuit, p: &Protocol, po2: usize) -> Setup<R> {
     };
     let max_degree = R::from_usize(MAX_DEGREE);
     let num_segment_polynomials = max_degree - R::from_f64(1.0);
+    let (ali_count, batch_factor, conj_l) = match counts {
+        // The vendor's operations in its order (`list_terms`, `e_proximity_gap`).
+        Counts::Vendor => (
+            n_trace_polys,
+            n_trace_polys + num_segment_polynomials - R::from_f64(0.5),
+            n_trace_polys,
+        ),
+        Counts::Verifier => {
+            let n = R::from_usize(c.batched_polys());
+            (R::from_usize(c.mix_degree), n - R::from_f64(0.5), n)
+        }
+    };
     let biggest_combo = R::from_usize(c.biggest_combo);
     let field_size = R::from_usize(baby_bear::P as usize);
     let ext_field_size = field_size.powf(R::from_usize(EXT_SIZE));
@@ -342,7 +390,9 @@ fn setup<R: Real>(c: &Circuit, p: &Protocol, po2: usize) -> Setup<R> {
     let rho = R::from_f64(1.0) / R::from_usize(p.inv_rate);
     Setup {
         w_accum,
-        n_trace_polys,
+        ali_count,
+        batch_factor,
+        conj_l,
         max_degree,
         num_segment_polynomials,
         biggest_combo,
@@ -376,16 +426,14 @@ impl<R: Real> Setup<R> {
 
     /// `soundness_error` with the grinding factors, as [Terms].
     fn list_terms(&self, theta: R, e_proximity_gap: R, l_plus: R, m: R) -> Terms<R> {
-        let batch = (self.n_trace_polys + self.num_segment_polynomials - R::from_f64(0.5))
-            * e_proximity_gap
-            * self.site_b_grind;
+        let batch = self.batch_factor * e_proximity_gap * self.site_b_grind;
         let query = (R::from_f64(1.0) - theta).powi(self.queries) * self.query_grind;
         let h_plus = self.trace_domain_size + self.biggest_combo;
         let numerator = self.num_segment_polynomials * (h_plus - R::from_f64(1.0))
             + (self.trace_domain_size - R::from_f64(1.0));
         let denominator = self.ext_field_size - self.trace_domain_size - self.lde_domain_size;
         let deep = l_plus * numerator / denominator * self.site_a_grind;
-        let ali = l_plus * self.n_trace_polys / self.ext_field_size;
+        let ali = l_plus * self.ali_count / self.ext_field_size;
         Terms {
             toy: false,
             plonk: self.plonk_plookup_error(),
@@ -399,14 +447,25 @@ impl<R: Real> Setup<R> {
     }
 }
 
-/// The terms of `circuit` at `po2` under `protocol` in `regime`.
+/// The terms of `circuit` at `po2` under `protocol` in `regime`, with the verifier's counts.
 pub fn terms<R: Real>(
     circuit: &Circuit,
     protocol: &Protocol,
     po2: usize,
     regime: Regime<R>,
 ) -> Terms<R> {
-    let s = setup::<R>(circuit, protocol, po2);
+    terms_counted(circuit, protocol, po2, regime, Counts::Verifier)
+}
+
+/// [terms] with `counts`.
+pub fn terms_counted<R: Real>(
+    circuit: &Circuit,
+    protocol: &Protocol,
+    po2: usize,
+    regime: Regime<R>,
+    counts: Counts,
+) -> Terms<R> {
+    let s = setup::<R>(circuit, protocol, po2, counts);
     let one = R::from_f64(1.0);
     match regime {
         Regime::Toy => Terms {
@@ -424,7 +483,7 @@ pub fn terms<R: Real>(
             let theta = one - s.rho - R::ETA;
             let e_proximity_gap = {
                 let first_term = one / (R::ETA * s.rho).powi(1);
-                let second_term = (s.n_trace_polys * s.lde_domain_size).powi(1) / s.ext_field_size;
+                let second_term = (s.conj_l * s.lde_domain_size).powi(1) / s.ext_field_size;
                 first_term * second_term
             };
             let l_plus = {
@@ -482,7 +541,7 @@ pub fn small_field_toy(
     po2: usize,
     log2_alphabet: f64,
 ) -> f64 {
-    let mut t = terms::<f64>(circuit, protocol, po2, Regime::Toy);
+    let mut t = terms_counted::<f64>(circuit, protocol, po2, Regime::Toy, Counts::Verifier);
     let a = small_field_alpha(1.0 / protocol.inv_rate as f64, log2_alphabet);
     t.query = a.powi(protocol.queries as i32) * grind::<f64>(protocol.query_pow_bits);
     t.bits()
@@ -509,9 +568,19 @@ pub struct Figures {
 
 /// The proven figure maximised over the Johnson parameter: (bits, m), the smallest m on a tie.
 pub fn best_m(circuit: &Circuit, protocol: &Protocol, po2: usize) -> (f64, u32) {
+    best_m_counted(circuit, protocol, po2, Counts::Verifier)
+}
+
+fn best_m_counted(
+    circuit: &Circuit,
+    protocol: &Protocol,
+    po2: usize,
+    counts: Counts,
+) -> (f64, u32) {
     let mut best = (f64::MIN, 0);
     for m in JOHNSON_M_MIN..=JOHNSON_M_MAX {
-        let b = terms::<f64>(circuit, protocol, po2, Regime::Proven { m: m as f64 }).bits();
+        let regime = Regime::Proven { m: m as f64 };
+        let b = terms_counted::<f64>(circuit, protocol, po2, regime, counts).bits();
         if b > best.0 {
             best = (b, m);
         }
@@ -519,30 +588,43 @@ pub fn best_m(circuit: &Circuit, protocol: &Protocol, po2: usize) -> (f64, u32) 
     best
 }
 
-/// Every figure of `circuit` at `po2` under `protocol`.
+/// Every figure of `circuit` at `po2` under `protocol`, with the verifier's counts.
 pub fn figures(circuit: &Circuit, protocol: &Protocol, po2: usize) -> Figures {
+    figures_counted(circuit, protocol, po2, Counts::Verifier)
+}
+
+/// [figures] with `counts`.
+pub fn figures_counted(
+    circuit: &Circuit,
+    protocol: &Protocol,
+    po2: usize,
+    counts: Counts,
+) -> Figures {
     let m = VENDOR_M as f64;
-    let (proven_best, best_m) = best_m(circuit, protocol, po2);
+    let (proven_best, best_m) = best_m_counted(circuit, protocol, po2, counts);
+    let bits = |regime| terms_counted::<f64>(circuit, protocol, po2, regime, counts).bits();
     Figures {
-        toy: terms::<f64>(circuit, protocol, po2, Regime::Toy).bits(),
+        toy: bits(Regime::Toy),
         toy_small_field: small_field_toy(circuit, protocol, po2, log2_p()),
         toy_small_field_ext: small_field_toy(circuit, protocol, po2, EXT_SIZE as f64 * log2_p()),
-        conj: terms::<f64>(circuit, protocol, po2, Regime::Conjectured { m }).bits(),
-        proven: terms::<f64>(circuit, protocol, po2, Regime::Proven { m }).bits(),
+        conj: bits(Regime::Conjectured { m }),
+        proven: bits(Regime::Proven { m }),
         proven_best,
         best_m,
     }
 }
 
 /// The vendor's calculator for `circuit` at `po2` (`coeffs_size = 2^po2 · 4`) under
-/// `StarkParams::V1`, in `f32`: (`proven`, `conjectured_strict`, `toy_model_security`).
+/// `StarkParams::V1`, in `f32`, with its counts ([Counts::Vendor]): (`proven`,
+/// `conjectured_strict`, `toy_model_security`).
 pub fn vendor_f32(circuit: &Circuit, po2: usize) -> (f32, f32, f32) {
     let v1 = Protocol::from(&StarkParams::V1);
     let m = VENDOR_M as f32;
+    let bits = |regime| terms_counted::<f32>(circuit, &v1, po2, regime, Counts::Vendor).bits();
     (
-        terms::<f32>(circuit, &v1, po2, Regime::Proven { m }).bits(),
-        terms::<f32>(circuit, &v1, po2, Regime::Conjectured { m }).bits(),
-        terms::<f32>(circuit, &v1, po2, Regime::Toy).bits(),
+        bits(Regime::Proven { m }),
+        bits(Regime::Conjectured { m }),
+        bits(Regime::Toy),
     )
 }
 
@@ -563,6 +645,8 @@ mod tests {
         w_code: 23,
         w_data: 128,
         biggest_combo: 6,
+        mix_degree: 1779,
+        max_degree: 5,
     };
     const RV: Circuit = Circuit {
         name: "rv32im",
@@ -570,6 +654,8 @@ mod tests {
         w_code: 1,
         w_data: 211,
         biggest_combo: 6,
+        mix_degree: 8009,
+        max_degree: 5,
     };
     const KEC: Circuit = Circuit {
         name: "keccak",
@@ -577,6 +663,8 @@ mod tests {
         w_code: 1,
         w_data: 1096,
         biggest_combo: 4,
+        mix_degree: 15941,
+        max_degree: 5,
     };
     const AR: &[usize] = &[16, 16, 8];
     const F16: &[usize] = &[16];
@@ -598,10 +686,13 @@ mod tests {
     }
 
     /// N6's figures (risc0-full-numbers.py), printed to 0.1 bit, reproduced by the port at
-    /// the same points: the committed `plan.md` stage C0, C3, this plan's stage F and its
-    /// ablation, lift/join/resolve, rv32im po2 22, the keccak accelerator, and §13's rungs.
+    /// the same points with the vendor's counts, as N6 takes them: the committed `plan.md`
+    /// stage C0, C3, this plan's stage F and its ablation, lift/join/resolve, rv32im po2 22, the
+    /// keccak accelerator, and §13's rungs.
     #[test]
     fn reproduces_n6() {
+        let figures = |c: &Circuit, p: &Protocol, po2| figures_counted(c, p, po2, Counts::Vendor);
+        let terms = |c: &Circuit, p: &Protocol, po2, r| terms_counted(c, p, po2, r, Counts::Vendor);
         let c0 = figures(&REC, &proto(4, 38, 24, 0, F16, 256), 17);
         assert_eq!(three(&c0), "99.9 / 80.8 / 48.5");
         assert_eq!((tenth(c0.proven_best), c0.best_m), ("56.8".into(), 6));
@@ -632,8 +723,8 @@ mod tests {
         let no_b = figures(&REC, &k1.without_site_b_pow(), 17);
         assert_eq!(three(&no_b), "99.9 / 79.5 / 41.5");
         assert_eq!(tenth(no_b.proven_best), "57.1");
-        let tp = terms::<f64>(&REC, &k1, 17, Regime::Proven { m: 16.0 });
-        let tc = terms::<f64>(&REC, &k1, 17, Regime::Conjectured { m: 16.0 });
+        let tp = terms(&REC, &k1, 17, Regime::Proven { m: 16.0 });
+        let tc = terms(&REC, &k1, 17, Regime::Conjectured { m: 16.0 });
         assert_eq!(tp.binding().0, "batch");
         assert_eq!(format!("{:.1}", tp.binding().1), "49.5");
         assert_eq!(
@@ -664,6 +755,67 @@ mod tests {
         let k2 = figures(&REC, &proto(8, 24, 32, 8, &[16, 16, 16], 64), 18);
         assert_eq!(three(&k2), "102.0 / 85.7 / 51.0");
         assert_eq!(tenth(k2.proven_best), "63.0");
+    }
+
+    /// The figures with the verifier's counts against the vendor's: the k1 stage's ALI term
+    /// (no PoW site before `poly_mix`) and batching term move by a fraction of a bit, the
+    /// binding terms stay (query under Conj. 8.4, batching under the proven bound), and the
+    /// end-to-end proven figure (rv32im po2 22) drops below 37.55.
+    #[test]
+    fn verifier_counts() {
+        let k1 = Protocol::from(&StarkParams::K1);
+        let f3 = |f: &Figures| {
+            format!(
+                "{:.3} / {:.3} / {:.3} / {:.3} (m={})",
+                f.toy, f.conj, f.proven, f.proven_best, f.best_m
+            )
+        };
+        assert_eq!(
+            f3(&figures(&REC, &k1, 17)),
+            "99.874 / 84.601 / 49.422 / 62.033 (m=3)"
+        );
+        assert_eq!(
+            f3(&figures_counted(&REC, &k1, 17, Counts::Vendor)),
+            "99.874 / 84.824 / 49.522 / 62.045 (m=3)"
+        );
+        let bits = |t: f64| format!("{:.2}", -t.log2());
+        let conj = Regime::Conjectured { m: 16.0 };
+        let proven = Regime::Proven { m: 16.0 };
+        let (cv, cw) = (
+            terms::<f64>(&REC, &k1, 17, conj),
+            terms_counted::<f64>(&REC, &k1, 17, conj, Counts::Vendor),
+        );
+        let (pv, pw) = (
+            terms::<f64>(&REC, &k1, 17, proven),
+            terms_counted::<f64>(&REC, &k1, 17, proven, Counts::Vendor),
+        );
+        assert_eq!(
+            (bits(cw.ali), bits(cv.ali)),
+            ("90.96".into(), "87.51".into())
+        );
+        assert_eq!(
+            (bits(pw.ali), bits(pv.ali)),
+            ("111.58".into(), "108.13".into())
+        );
+        assert_eq!(
+            (bits(pw.batch), bits(pv.batch)),
+            ("49.52".into(), "49.42".into())
+        );
+        assert_eq!(cv.binding().0, "query");
+        assert_eq!(pv.binding().0, "batch");
+        // The ALI term is 0.5 bit from site A's DEEP term and 1.9 from the query term.
+        assert_eq!(bits(cv.deep), "86.98");
+        assert_eq!(bits(cv.query), "85.58");
+
+        let v1 = Protocol::from(&StarkParams::V1);
+        assert_eq!(
+            f3(&figures(&RV, &v1, 22)),
+            "95.300 / 70.953 / 37.532 / 44.240 (m=7)"
+        );
+        assert_eq!(
+            f3(&figures(&REC, &v1, 18)),
+            "99.759 / 78.842 / 45.947 / 46.766 (m=12)"
+        );
     }
 
     /// N6 prints the stage's small-field toy as `17 · -log2(α*(1/16, 31)) + 32` = 95.6: the

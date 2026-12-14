@@ -45,6 +45,7 @@ use risc0_zkp::{
 use sha2::{Digest as _, Sha256};
 
 use crate::{
+    constraints::{self, Constraints},
     model::{self, Circuit, Figures, Protocol},
     taps,
 };
@@ -92,9 +93,29 @@ impl CircuitId {
         taps::parse(self.tap_source())
     }
 
-    /// What the calculator reads from the tap file.
-    pub fn circuit(self) -> Result<Circuit, taps::ParseError> {
-        taps::circuit(self.name(), &self.tap_set()?)
+    /// The constraint file (`PolyExtStepDef`), relative to the repository root.
+    pub fn constraint_file(self) -> &'static str {
+        match self {
+            Self::Recursion => "risc0/circuit/recursion/src/poly_ext.rs",
+            Self::Rv32im => "risc0/circuit/rv32im/src/zirgen/poly_ext.rs",
+            Self::Keccak => "risc0/circuit/keccak/src/zirgen/poly_ext.rs",
+        }
+    }
+
+    /// What the calculator reads from the constraint file (read once per process).
+    pub fn constraints(self) -> Result<Constraints, constraints::ParseError> {
+        static CACHE: [std::sync::OnceLock<Result<Constraints, constraints::ParseError>>; 3] =
+            [const { std::sync::OnceLock::new() }; 3];
+        constraints::load(self.constraint_file(), &CACHE[self as usize])
+    }
+
+    /// What the calculator reads from the tap file and the constraint file.
+    pub fn circuit(self) -> Result<Circuit, InputError> {
+        Ok(taps::circuit(
+            self.name(),
+            &self.tap_set()?,
+            &self.constraints()?,
+        )?)
     }
 
     /// All three.
@@ -170,6 +191,12 @@ impl fmt::Display for InputError {
 
 impl From<taps::ParseError> for InputError {
     fn from(e: taps::ParseError) -> Self {
+        Self(e.to_string())
+    }
+}
+
+impl From<constraints::ParseError> for InputError {
+    fn from(e: constraints::ParseError) -> Self {
         Self(e.to_string())
     }
 }
@@ -418,9 +445,11 @@ pub fn release_versions() -> Result<(String, String), InputError> {
     Ok((risc0, circuits))
 }
 
-/// The sources that define the inner root's programs, the assumption roots and the guest
-/// library's use of them, relative to the repository root.
-pub const ROOT_SOURCES: [(&str, &[u8]); 7] = [
+/// The sources that define the inner root's programs, the assumption roots, the k1 stage's
+/// verifier parameters (its inner root, `SuccinctReceiptVerifierParameters::keccak_identity`,
+/// and the control group the roots are built as) and the guest library's use of them, relative
+/// to the repository root.
+pub const ROOT_SOURCES: [(&str, &[u8]); 9] = [
     (
         "risc0/circuit/recursion/src/control_id.rs",
         include_bytes!("../../../risc0/circuit/recursion/src/control_id.rs"),
@@ -440,6 +469,14 @@ pub const ROOT_SOURCES: [(&str, &[u8]); 7] = [
     (
         "risc0/zkvm/src/host/recursion/prove/zkr.rs",
         include_bytes!("../../../risc0/zkvm/src/host/recursion/prove/zkr.rs"),
+    ),
+    (
+        "risc0/zkvm/src/receipt/succinct.rs",
+        include_bytes!("../../../risc0/zkvm/src/receipt/succinct.rs"),
+    ),
+    (
+        "risc0/zkvm/src/receipt/merkle.rs",
+        include_bytes!("../../../risc0/zkvm/src/receipt/merkle.rs"),
     ),
     (
         "risc0/zkvm/src/guest/env/verify.rs",
@@ -523,6 +560,30 @@ mod tests {
     fn recursion_po2s_agree() {
         assert_eq!(zkvm_recursion_po2(), Ok(18));
         assert_eq!(risc0_circuit_keccak::RECURSION_PO2, 18);
+    }
+
+    /// The constraint files: the validity polynomial's degree in `poly_mix` (one power per
+    /// constraint, the last unused), the functions the DEEP batching mixes, and the largest
+    /// constraint degree, which the check polynomial's parts must hold.
+    #[test]
+    fn constraint_files_give_the_verifier_counts() {
+        let c: Vec<_> = CircuitId::ALL
+            .iter()
+            .map(|c| c.circuit().unwrap())
+            .collect();
+        let summary: Vec<_> = c
+            .iter()
+            .map(|c| (c.mix_degree, c.batched_polys(), c.max_degree))
+            .collect();
+        assert_eq!(summary, [(1779, 179, 5), (8009, 331, 5), (15941, 1114, 5)]);
+        for id in CircuitId::ALL {
+            let k = id.constraints().unwrap();
+            println!("{}: {k:?}", id.name());
+            // The last step mixes in the highest power (`tests/constraints.rs` checks the
+            // degree against the circuits' own `poly_ext`).
+            assert_eq!(k.mix_degree + 1, k.mix_powers, "{}", id.name());
+            assert!(k.max_degree <= model::MAX_DEGREE);
+        }
     }
 
     #[test]

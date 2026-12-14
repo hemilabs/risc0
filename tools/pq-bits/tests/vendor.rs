@@ -46,7 +46,7 @@ fn vendor_test_values() {
 fn port_is_the_vendor_calculator() {
     for c in CircuitId::ALL {
         let taps = c.tap_set().unwrap();
-        let circuit = taps::circuit(c.name(), &taps).unwrap();
+        let circuit = taps::circuit(c.name(), &taps, &c.constraints().unwrap()).unwrap();
         for po2 in MIN_CYCLES_PO2..=MAX_CYCLES_PO2 {
             let coeffs = (1 << po2) * 4;
             let vendor = (
