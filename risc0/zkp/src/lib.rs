@@ -61,3 +61,12 @@ pub const FRI_FOLD: usize = 1 << FRI_FOLD_PO2;
 
 /// FRI continues until the degree of the FRI polynomial reaches FRI_MIN_DEGREE
 const FRI_MIN_DEGREE: usize = 256;
+
+/// Whether this build of the crate has a test hook on (`fault-injection`, `trace` or
+/// `circuit_debug`), features that only tests enable: a release binary can assert that it is
+/// false (`.github/scripts/check-test-hooks-off.sh` checks the release builds' features).
+pub const TEST_HOOKS: bool = cfg!(any(
+    feature = "fault-injection",
+    feature = "trace",
+    feature = "circuit_debug"
+));
