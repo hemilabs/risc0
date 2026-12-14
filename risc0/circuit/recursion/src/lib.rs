@@ -44,6 +44,12 @@ use risc0_zkp::{
     taps::TapSet,
 };
 
+/// Whether this build has a test hook on, in this crate (`fault-injection`: fixed ZK noise) or
+/// in risc0-zkp under it ([risc0_zkp::TEST_HOOKS]): features only tests enable, or the same cfg
+/// set another way. A release binary can assert that it is false
+/// (`.github/scripts/check-test-hooks-off.sh` checks the release builds' features).
+pub const TEST_HOOKS: bool = cfg!(feature = "fault-injection") || risc0_zkp::TEST_HOOKS;
+
 pub const REGISTER_GROUP_ACCUM: usize = 0;
 pub const REGISTER_GROUP_CODE: usize = 1;
 pub const REGISTER_GROUP_CTRL: usize = 1;

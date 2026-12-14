@@ -31,6 +31,12 @@
 //! deployment), and the 8-way split of the constraint polynomial into parts (one interpreter
 //! over the same DEF gives the same `result`).
 
+/// Whether this build has a test hook on, in this crate (`test-hooks`: the ablated checks and
+/// forced encodings) or in risc0-zkp under it ([risc0_zkp::TEST_HOOKS]): features only tests
+/// enable, or the same cfg set another way. A release binary that links the codec can assert
+/// that it is false.
+pub const TEST_HOOKS: bool = cfg!(feature = "test-hooks") || risc0_zkp::TEST_HOOKS;
+
 pub mod circuit;
 pub mod codec;
 pub mod consts;
@@ -81,6 +87,13 @@ pub fn is_refusal(e: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tests enable `test-hooks` (and risc0-zkp's hooks), and the constant says so.
+    #[test]
+    fn test_hooks_constant_follows_the_features() {
+        assert!(TEST_HOOKS);
+        assert!(risc0_zkp::TEST_HOOKS);
+    }
 
     #[test]
     fn embedded_constants() {

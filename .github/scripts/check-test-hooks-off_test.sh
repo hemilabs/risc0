@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Tests check-test-hooks-off.sh: the release targets pass; each selection that enables a test
 # hook (through a feature of the selected package or of a dependency, for any target) fails,
-# naming it; and a scratch workspace with a hook behind a target-specific dependency, a
-# non-default feature that forwards a hook, and a default feature with a hook's word in its name
-# fails both checks.
+# naming it; a scratch workspace with a hook behind a target-specific dependency, a non-default
+# feature that forwards a hook, and a default feature with a hook's word in its name fails both
+# checks; and a second one with a hook forwarded through a path crate outside the workspace, a
+# hooked package's build script that sets its hook's cfg, and a cargo config that passes a
+# feature cfg fails the static check, and its selection fails the resolved check.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 check="$here/check-test-hooks-off.sh"
@@ -90,6 +92,82 @@ EOF
   expect 'feature "default" enables hook pow-ablation' --static
   expect_hook trace --workspace
   expect_hook pow-ablation --workspace
+  exit $fail
+) || fail=1
+
+# A scratch workspace whose member reaches a hook through a path crate outside it (in
+# `exclude`, as in round 2's bypass): the crate's own non-hook feature forwards
+# risc0-zkp/fault-injection, and the member's release-looking feature forwards that one. Also a
+# hooked member whose build script sets its hook's cfg, and a cargo config that passes one.
+tmp2=$(mktemp -d)
+trap 'rm -rf "$tmp" "$tmp2"' EXIT
+mkdir -p "$tmp2/rel/src" "$tmp2/shim/src" "$tmp2/hooked/src" "$tmp2/.cargo"
+cp "$repo/Cargo.lock" "$tmp2/"
+echo 'fn main() {}' >"$tmp2/rel/src/main.rs"
+: >"$tmp2/shim/src/lib.rs"
+: >"$tmp2/hooked/src/lib.rs"
+cat >"$tmp2/Cargo.toml" <<EOF
+[workspace]
+resolver = "2"
+members = ["rel", "hooked"]
+exclude = ["shim"]
+EOF
+cat >"$tmp2/rel/Cargo.toml" <<EOF
+[package]
+name = "rel"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+# Not a hook by its name; it turns one on through the path crate.
+fast-verify = ["dep:shim", "shim/accel"]
+
+[dependencies]
+shim = { path = "../shim", optional = true }
+EOF
+cat >"$tmp2/shim/Cargo.toml" <<EOF
+[package]
+name = "shim"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+# Not a hook by its name; forwards one.
+accel = ["risc0-zkp/fault-injection"]
+
+[dependencies]
+risc0-zkp = { path = "$repo/risc0/zkp", default-features = false, features = ["std"] }
+EOF
+cat >"$tmp2/hooked/Cargo.toml" <<EOF
+[package]
+name = "hooked"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+# A hook by its name, which only tests may enable.
+pow-ablation = []
+EOF
+cat >"$tmp2/hooked/build.rs" <<'EOF'
+fn main() {
+    println!("cargo::rustc-cfg=feature=\"pow-ablation\"");
+}
+EOF
+cat >"$tmp2/.cargo/config.toml" <<'EOF'
+[build]
+rustflags = ["--cfg", "feature=\"fault-injection\""]
+EOF
+(
+  cd "$tmp2" || exit 2
+  expect 'shim: feature "accel" enables hook risc0-zkp/fault-injection' --static
+  expect 'rel: feature "fast-verify" enables hook risc0-zkp/fault-injection (through shim/accel)' \
+    --static
+  expect 'shim: path package outside the workspace' --static
+  expect 'depends on hooked package risc0-zkp' --static
+  expect 'hooked: build script' --static
+  expect 'sets a feature cfg' --static
+  expect 'passes a feature cfg in its rustflags' --static
+  expect_hook fault-injection -p rel --features fast-verify
   exit $fail
 ) || fail=1
 

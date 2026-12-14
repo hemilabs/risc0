@@ -141,6 +141,15 @@ fn positions(t: &trace::Trace) -> Vec<u32> {
         .collect()
 }
 
+/// The tests enable the verifier crates' hooks (risc0-zkp's `fault-injection` and `trace`,
+/// risc0-circuit-recursion's `fault-injection`), and the constants say so.
+#[test]
+fn test_hooks_constants_follow_the_features() {
+    assert!(risc0_zkp::TEST_HOOKS);
+    assert!(risc0_circuit_recursion::TEST_HOOKS);
+    assert!(crate::TEST_HOOKS);
+}
+
 #[test]
 fn keccak_identity_control_root_regenerates() {
     let hashfn = KeccakHashSuite::new_suite().hashfn;
