@@ -113,25 +113,32 @@ pub fn fri_prove<H: Hal, F>(
     for (round, arity) in arities.into_iter().enumerate() {
         #[cfg(not(feature = "fault-injection"))]
         let _ = round;
-        // I-DEEP (round 0), I-FOLD-r: this round's polynomial plus a random one of lower degree.
+        // I-DEEP (round 0), I-FOLD-r: this round's polynomial plus a random one of lower degree,
+        // only when that injection is armed (a GPU buffer's view is a round trip to the host).
         #[cfg(feature = "fault-injection")]
-        coeffs.view_mut(|v| {
-            use crate::fault::{perturb, Injection};
+        {
+            use crate::fault::{injection, perturb, Injection};
             let which = match round {
                 0 => Injection::Deep,
                 r => Injection::Fold(r),
             };
-            perturb(which, v);
-        });
+            if injection() == Some(which) {
+                coeffs.view_mut(|v| {
+                    perturb(which, v);
+                });
+            }
+        }
         let round = ProveRoundInfo::new(hal, iop, &coeffs, arity, params);
         coeffs = round.coeffs.clone();
         rounds.push(round);
     }
-    // I-FINAL: the final polynomial plus a random one of its degree.
+    // I-FINAL: the final polynomial plus a random one of its degree (only when armed).
     #[cfg(feature = "fault-injection")]
-    coeffs.view_mut(|v| {
-        crate::fault::perturb(crate::fault::Injection::Final, v);
-    });
+    if crate::fault::injection() == Some(crate::fault::Injection::Final) {
+        coeffs.view_mut(|v| {
+            crate::fault::perturb(crate::fault::Injection::Final, v);
+        });
+    }
     // Put the final coefficients into natural order (in-place, last round's
     // coeffs buffer is not accessed again — only round.merkle is used for queries).
     hal.batch_bit_reverse(&coeffs, ext_size);

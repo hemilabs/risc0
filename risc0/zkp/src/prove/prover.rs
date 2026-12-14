@@ -584,10 +584,13 @@ impl<H: Hal> DeferredFinalize<H> {
         hal.batch_interpolate_ntt(&self.check_poly, ext_size);
         // I-ALI: a random polynomial of degree < n added to the check polynomial's first column
         // (column-major, `CHECK_SIZE` columns of n coefficients).
+        // Only when that injection is armed: a GPU buffer's view is a round trip to the host.
         #[cfg(feature = "fault-injection")]
-        self.check_poly.view_mut(|v| {
-            crate::fault::perturb(crate::fault::Injection::Ali, &mut v[..self.cycles]);
-        });
+        if crate::fault::injection() == Some(crate::fault::Injection::Ali) {
+            self.check_poly.view_mut(|v| {
+                crate::fault::perturb(crate::fault::Injection::Ali, &mut v[..self.cycles]);
+            });
+        }
         let t_check_intt = ft.elapsed();
 
         // The next step is to convert the degree 4*n check polynomial into 4 degree n
