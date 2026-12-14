@@ -55,7 +55,9 @@
 //!   divided by site B.
 //! - The proven list size: Guruswami-Sudan with multiplicity m lists at most
 //!   `(m + 1/2)/sqrt(rho)` codewords at agreement `alpha >= sqrt(rho)·(1 + 1/(2m))` (Haböck,
-//!   App. A.2: `a > sqrt((1 + 1/m)·d·n)`, `L < sqrt(m(m+1)/rho)`; BCIKS20 Thm. 1.5), so the
+//!   App. A.2: agreement `a > sqrt((1 + 1/m)·d·n)` gives `L < sqrt(m(m+1)/rho)`; since
+//!   `(1 + 1/(2m))^2 > 1 + 1/m` and `sqrt(m(m+1)) < m + 1/2`, the threshold of BCIKS20 Thm. 1.5,
+//!   `sqrt(rho)·(1 + 1/(2m))`, meets it), so the
 //!   smallest multiplicity for the FRI agreement `alpha` on the DEEP code of rate `rho+` is
 //!   `m+ = ceil(1/(2·(alpha/sqrt(rho+) - 1)))`, and `L+ = (m+ + 1/2)/sqrt(rho+)` (Haböck,
 //!   Thm. 8). The vendor's calculator puts `biggest_combo` where the relation has 2; the number
