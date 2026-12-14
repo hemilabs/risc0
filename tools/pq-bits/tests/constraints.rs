@@ -53,7 +53,7 @@ fn finite_difference(vals: &[Fp4], k: usize) -> Fp4 {
     let mut binom = Fp::ONE;
     for (j, v) in vals[..=k].iter().enumerate() {
         let term = *v * binom;
-        if (k - j) % 2 == 0 {
+        if (k - j).is_multiple_of(2) {
             acc += term;
         } else {
             acc -= term;
