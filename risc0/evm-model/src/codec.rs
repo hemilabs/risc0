@@ -45,6 +45,40 @@ impl core::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// The unbound plan's refusal: the withheld query's (query 16's) position repeats an earlier
+/// query's, so the openings at that position are published before the final chunk (App. E.2,
+/// *Final chunk*) and anyone could complete the session. The prover re-grinds the query proof
+/// of work past it; the bound plans carry the seal. An encoder refusal ([crate::is_refusal]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WithheldPositionRepeats {
+    /// The earlier query at the same position.
+    pub query: usize,
+    /// The position.
+    pub position: u32,
+}
+
+impl core::fmt::Display for WithheldPositionRepeats {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        write!(
+            f,
+            "encoder refusal: the withheld query's position {} repeats query {}'s",
+            self.position, self.query
+        )
+    }
+}
+
+impl std::error::Error for WithheldPositionRepeats {}
+
+/// The earlier query whose position the withheld query (16) repeats, if any: an unbound plan
+/// of these positions is refused ([WithheldPositionRepeats]).
+pub fn withheld_repeat(positions: &[u32; QUERIES]) -> Option<WithheldPositionRepeats> {
+    let position = positions[QUERIES - 1];
+    positions[..QUERIES - 1]
+        .iter()
+        .position(|p| *p == position)
+        .map(|query| WithheldPositionRepeats { query, position })
+}
+
 macro_rules! refuse {
     ($($a:tt)*) => { return Err(Refusal(format!($($a)*))) };
 }
@@ -194,8 +228,15 @@ pub fn encode_chunk(
 }
 
 /// The codec's chunk plans (App. E.2): unbound, queries 0..15 sorted by (position, index) into
-/// 8 + 8 and query 16 alone; bound, all 17 into 9 + 8; `all`, one 17-query chunk.
+/// 8 + 8 and query 16 alone (withheld until last); bound, all 17 into 9 + 8; `all`, one
+/// 17-query chunk. The unbound plan refuses positions where query 16's repeats an earlier
+/// query's ([WithheldPositionRepeats]): its openings would be public before the final chunk.
 pub fn chunk_plan(positions: &[u32; QUERIES], plan: &str) -> Result<Vec<Vec<usize>>> {
+    if plan == "unbound" {
+        if let Some(r) = withheld_repeat(positions) {
+            return Err(r.into());
+        }
+    }
     let (n, sizes, tail): (usize, &[usize], bool) = match plan {
         "unbound" => (QUERIES - 1, &[8, 8], true),
         "bound" => (QUERIES, &[9, 8], false),
@@ -319,7 +360,19 @@ fn digests_at(b: &[u8], o: usize, n: usize) -> Vec<Digest> {
 }
 
 /// The watcher's decode: fixed part and chunks back to the Rust seal (constants re-inserted,
-/// omitted siblings re-hashed). Every query must be covered once.
+/// omitted siblings re-hashed).
+///
+/// `chunks` must be the `(queryMask, data)` of the session's *successful* `verifyQueries` calls
+/// (any order, repeats allowed): every query at least once; an equal repeat is merged, and a
+/// query given twice with different openings is refused, so one reverted call with a wrong
+/// opening, mixed in, makes the decode refuse a session the chain completed. Filter to
+/// successful calls first.
+///
+/// It is a pure inverse of the encoding, not a verdict: it checks that every value is canonical
+/// and every length exact, and replays the transcript only for the positions (with the
+/// proof-of-work checks ablated and the statement unchecked). It checks neither the proofs of
+/// work nor the statement nor any opening; verify the decoded seal with the Rust verifier
+/// (`VerifierContext::keccak_identity()`).
 pub fn decode_session(fixed: &[u8], chunks: &[(u64, Vec<u8>)], table: &CodeTable) -> Result<Seal> {
     ensure!(fixed.len() == FIXED_LEN, "fixed part of {} B", fixed.len());
     let mut out = [0u32; 32];
@@ -470,6 +523,7 @@ pub struct Force {
 
 /// The first full limb (from `from`, `limbs` of them, at `b[o..]`) whose top digit w keeps
 /// w + P in 31 bytes; returns its offset after rewriting it.
+#[cfg(feature = "test-hooks")]
 fn noncanon_limb(b: &mut [u8], o: usize, limbs: usize, skip: Option<usize>) -> Option<usize> {
     let mut at = o;
     for l in 0..limbs {
@@ -490,7 +544,9 @@ fn noncanon_limb(b: &mut [u8], o: usize, limbs: usize, skip: Option<usize>) -> O
     None
 }
 
-/// App. F.3's encoding-level negatives, applied to an honest encoding: what each rewrites.
+/// App. F.3's encoding-level negatives, applied to an honest encoding: what each rewrites (a
+/// test hook: only with the `test-hooks` feature).
+#[cfg(feature = "test-hooks")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Noncanon {
     /// `I-NONCANON-OUT`: sent `out` word k (0..8 odd words, 8..24 half-words) as w + P.
@@ -509,12 +565,15 @@ pub enum Noncanon {
     RemCode,
 }
 
+#[cfg(feature = "test-hooks")]
 fn add_p_word(b: &mut [u8], o: usize) {
     let v = u32::from_be_bytes(b[o..o + 4].try_into().unwrap());
     b[o..o + 4].copy_from_slice(&(v + P).to_be_bytes());
 }
 
-/// Rewrites `sess` (an honest encoding) for `nc`.
+/// Rewrites `sess` (an honest encoding) for `nc` (a test hook: only with the `test-hooks`
+/// feature).
+#[cfg(feature = "test-hooks")]
 pub fn apply_noncanon(sess: &mut Session, nc: Noncanon) -> Result<()> {
     match nc {
         Noncanon::Out(k) => add_p_word(&mut sess.fixed, O_OUT + 4 * k),
@@ -560,7 +619,9 @@ pub fn apply_noncanon(sess: &mut Session, nc: Noncanon) -> Result<()> {
 
 /// Re-grind the proof-of-work sites `sites` (0 = A, 1 = B, 2 = query) of a fixed part in order,
 /// as the model's transcript (`opts`) sees them: each nonce that fails is replaced by the
-/// smallest valid one from 0. Returns the new nonces.
+/// smallest valid one from 0. Returns the new nonces. A test hook (it replays the transcript
+/// with every proof-of-work check ablated): only with the `test-hooks` feature.
+#[cfg(feature = "test-hooks")]
 pub fn regrind(fixed: &mut [u8], sites: &[usize], opts: Opts) -> Result<Vec<(usize, u64)>> {
     let at = [O_NA, O_NB, O_NQ];
     let mut out = Vec::new();
@@ -587,6 +648,33 @@ pub fn regrind(fixed: &mut [u8], sites: &[usize], opts: Opts) -> Result<Vec<(usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The unbound plan refuses positions whose withheld query (16) repeats an earlier query's,
+    /// with the typed refusal; the bound plans, and repeats within queries 0..15, are planned.
+    #[test]
+    fn unbound_plan_refuses_a_repeated_withheld_position() {
+        let mut positions: [u32; QUERIES] = core::array::from_fn(|q| 1000 + 7 * q as u32);
+        assert_eq!(withheld_repeat(&positions), None);
+        assert_eq!(chunk_plan(&positions, "unbound").unwrap().len(), 3);
+        // Within 0..15 (I-DUP-2's shape): still planned.
+        positions[15] = positions[12];
+        assert_eq!(withheld_repeat(&positions), None);
+        chunk_plan(&positions, "unbound").unwrap();
+        // Query 16 at query 5's position (I-DUP's shape).
+        positions[16] = positions[5];
+        let want = WithheldPositionRepeats {
+            query: 5,
+            position: positions[5],
+        };
+        assert_eq!(withheld_repeat(&positions), Some(want));
+        let e = chunk_plan(&positions, "unbound").unwrap_err();
+        assert_eq!(e.downcast_ref::<WithheldPositionRepeats>(), Some(&want));
+        assert!(crate::is_refusal(&e));
+        for plan in ["bound", "all"] {
+            let qs: Vec<usize> = chunk_plan(&positions, plan).unwrap().concat();
+            assert_eq!(qs.len(), QUERIES, "{plan}");
+        }
+    }
 
     /// A short limb goes out only when its dropped values are zero, the bound the watcher's
     /// decode reads it with: a limb that fits the bytes but is not below P^4 (P^7) is refused.

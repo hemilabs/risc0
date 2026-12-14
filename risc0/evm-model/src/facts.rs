@@ -696,29 +696,86 @@ fn fixed_tops(fp: &[u8], p: u32) -> [Digest; 6] {
     ]
 }
 
+/// An open session: its blob and the queries verified so far. Read-only outside this crate.
 pub struct Session {
-    pub blob: Vec<u8>,
-    pub done: u64,
+    pub(crate) blob: Vec<u8>,
+    pub(crate) done: u64,
 }
 
-/// The fact registry.
+impl Session {
+    /// The blob `openSession` stored: q[17] ‖ pos[17] ‖ z ‖ DEEP mix ‖ fold mixes ‖ combo_u ‖
+    /// claim.
+    pub fn blob(&self) -> &[u8] {
+        &self.blob
+    }
+
+    /// The mask of the queries verified so far.
+    pub fn done(&self) -> u64 {
+        self.done
+    }
+
+    /// The claim digest the fixed part states: unproven until [Self::done] is every query (a
+    /// fact is the only proof signal, [Facts::verified_at]).
+    pub fn stated_claim(&self) -> Digest {
+        self.blob[B_CLAIM..B_CLAIM + 32].try_into().unwrap()
+    }
+}
+
+/// The fact registry. Its state is read-only outside this crate: a session opens only through
+/// [Facts::open_session], and a fact is set only by [Facts::verify_queries].
 pub struct Facts<'t> {
-    pub table: &'t CodeTable,
-    pub opts: Opts,
-    pub sessions: HashMap<Digest, Session>,
-    pub verified_at: HashMap<Digest, u64>,
-    pub block: u64,
+    pub(crate) table: &'t CodeTable,
+    pub(crate) opts: Opts,
+    pub(crate) sessions: HashMap<Digest, Session>,
+    pub(crate) verified_at: HashMap<Digest, u64>,
+    pub(crate) block: u64,
 }
 
 impl<'t> Facts<'t> {
     pub fn new(table: &'t CodeTable) -> Self {
+        Self::with_opts(table, Opts::default())
+    }
+
+    /// A registry that checks with `opts` (outside this crate, only [Opts::default] can be
+    /// built unless the `test-hooks` feature is on).
+    pub fn with_opts(table: &'t CodeTable, opts: Opts) -> Self {
         Facts {
             table,
-            opts: Opts::default(),
+            opts,
             sessions: HashMap::new(),
             verified_at: HashMap::new(),
             block: 1,
         }
+    }
+
+    /// The code table the registry checks code openings against.
+    pub fn table(&self) -> &'t CodeTable {
+        self.table
+    }
+
+    /// The options it checks with.
+    pub fn opts(&self) -> &Opts {
+        &self.opts
+    }
+
+    /// The open session `sid`.
+    pub fn session(&self, sid: &Digest) -> Option<&Session> {
+        self.sessions.get(sid)
+    }
+
+    /// The block at which `claim`'s fact was set (`verifiedAt[claim]`), if it was.
+    pub fn verified_at(&self, claim: &Digest) -> Option<u64> {
+        self.verified_at.get(claim).copied()
+    }
+
+    /// Every fact: (claim digest, block).
+    pub fn facts(&self) -> impl Iterator<Item = (&Digest, u64)> {
+        self.verified_at.iter().map(|(c, b)| (c, *b))
+    }
+
+    /// The current block (one per call).
+    pub fn block(&self) -> u64 {
+        self.block
     }
 
     /// `openSession(fixedPart)`: the session id, or the first failing check's error.
@@ -842,8 +899,7 @@ pub fn run_session(
     chunks: &[(u64, Vec<u8>)],
     tr: &mut Trace,
 ) -> Verdict {
-    let mut f = Facts::new(table);
-    f.opts = opts;
+    let mut f = Facts::with_opts(table, opts);
     let v = (|| {
         let sid = f.open_session(fixed, tr).map_err(|r| (0, 0, r))?;
         for (k, (mask, data)) in chunks.iter().enumerate() {

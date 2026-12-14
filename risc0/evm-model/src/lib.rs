@@ -15,9 +15,11 @@
 //! `risc0-evm-model`: a Rust model of the Solidity verifier of the Keccak identity stage
 //! (risc0-full-plan §4, §5, App. B.3, C.1–C.6, F.2), not published (`publish = false`). It is
 //! test tooling, and zk-miner's release builds link its codec ([codec]: the seal's encoding for
-//! Facts and the watcher's decode) and its verdict with Facts' checks (the default [facts::Opts]);
-//! the knobs that ablate checks or force refused encodings need the `test-hooks` feature, which
-//! only its tests enable.
+//! Facts and the watcher's decode) and its verdict with Facts' checks (the default [facts::Opts]).
+//! The knobs that ablate checks or force refused encodings (the fields of [facts::Opts] and
+//! `codec::Force`, `codec::apply_noncanon` and `codec::regrind`) need the `test-hooks` feature,
+//! which only its tests enable; the registry's state ([facts::Facts], [facts::Session]) is
+//! read-only outside the crate, so a fact is set only by `open_session` and `verify_queries`.
 //!
 //! It mirrors the Solidity structure rather than the Rust verifier's: the registry encoding
 //! CST-R with multiproofs ([codec]); the session split ([facts::Facts::open_session] over the
@@ -27,9 +29,17 @@
 //! contracts raise, reported with the failing transaction ([facts::Verdict]). Its trace
 //! ([trace]) uses the keys of `risc0_zkp::verify::trace`, so the two compare value by value.
 //!
-//! Not mirrored: gas, CREATE2 and code-hash checks (no verdict depends on them for a fixed
-//! deployment), and the 8-way split of the constraint polynomial into parts (one interpreter
-//! over the same DEF gives the same `result`).
+//! Not mirrored:
+//! - gas, CREATE2 and code-hash checks (no verdict depends on them for a fixed deployment);
+//! - the 8-way split of the constraint polynomial into parts (one interpreter over the same DEF
+//!   gives the same `result`);
+//! - the helper-return binding of plan App. C.3 (a `QV_OK` digest over the helpers' outputs, an
+//!   exact `returndatasize`, `HelperCallFailed`) and the top-level-caller check (`NotTopLevel`):
+//!   the model calls its helpers in process, so a helper's failure is its own error here;
+//! - a DEEP denominator of zero: the model, like the Rust verifier, inverts each DEEP term on its
+//!   own (`inv(0) = 0`), where the DEEP/FRI helper inverts their product once (a zero factor
+//!   zeroes every term). `z` is drawn after the check root and site A, so a zero denominator has
+//!   probability about 2^-91 per draw.
 
 /// Whether this build has a test hook on, in this crate (`test-hooks`: the ablated checks and
 /// forced encodings) or in risc0-zkp under it ([risc0_zkp::TEST_HOOKS]): features only tests
@@ -79,9 +89,11 @@ pub fn verify_session(sess: &Session, table: &CodeTable, opts: Opts) -> (Verdict
     (v, tr)
 }
 
-/// Whether an error is an encoder refusal (rather than an I/O or plan error).
+/// Whether an error is an encoder refusal (rather than an I/O or plan error): a [Refusal], or
+/// the unbound plan's [codec::WithheldPositionRepeats].
 pub fn is_refusal(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Refusal>().is_some()
+        || e.downcast_ref::<codec::WithheldPositionRepeats>().is_some()
 }
 
 #[cfg(test)]

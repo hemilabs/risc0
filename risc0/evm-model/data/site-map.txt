@@ -61,6 +61,10 @@ seal.*   | pow(*)            | refusal(root)
 # first, the encoder's pinned check first.
 seal.*   | format            | refusal(po2)
 seal.*   | format            | refusal(root)
+# The unbound plan withholds query 16 until the last chunk, so it refuses a seal whose
+# query 16 repeats an earlier query's position (its openings would be public already),
+# whatever Rust says of the seal (the positions of a changed fixed part are random).
+seal.*   | *                 | refusal(withheld-position)
 # coeff_u[23] or the code leaf's column 7 nonzero (App. C.2): Rust fails where the change is
 # read (B, ali with the sites ablated, the code opening); the encoding has no room for it.
 seal.*   | pow(B)            | refusal(zero-column)
@@ -108,6 +112,5 @@ enc.flip-fixed.* | merkle(*,*) | verifyQueries:CodeTableMismatch(*)
 # needs every query. The watcher's decode merges a repeated query whose opening is equal (so an
 # appended copy of a chunk, enc.dup-chunk, agrees: both accept) and refuses a different one or a
 # missing one.
-enc.other-session | decode-refused(repeated-query) | nofact
 enc.other-session | decode-refused(missing-query)  | nofact
 enc.drop-chunk    | decode-refused(missing-query)  | nofact

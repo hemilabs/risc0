@@ -21,8 +21,9 @@ use std::collections::BTreeMap;
 
 use common::*;
 use risc0_evm_model::{
-    codec::{decode_session, encode_session},
+    codec::{decode_session, encode_session, WithheldPositionRepeats},
     facts::{Opts, Verdict},
+    is_refusal,
     seal::words_of,
     verify_seal, verify_session,
 };
@@ -147,7 +148,23 @@ fn rejects_injected_seals() {
             let (rsite, _) = rust_verdict(&template, &words, false);
             assert_eq!(rsite, rust_want, "{name}: Rust");
             if c["kind"] == "prover" {
+                // The unbound plan refuses a seal whose withheld query (16) repeats an earlier
+                // query's position (I-DUP); the bound plan carries it.
+                let withheld_repeats = c["repeated_queries"]
+                    .as_array()
+                    .is_some_and(|r| r.iter().any(|q| q == 16));
                 let (v, _) = verify_seal(&words, &table, "unbound", Opts::default());
+                let v = if withheld_repeats {
+                    let e = v.unwrap_err();
+                    assert!(
+                        e.downcast_ref::<WithheldPositionRepeats>().is_some() && is_refusal(&e),
+                        "{name}: the unbound plan refuses it: {e}"
+                    );
+                    println!("{name}: unbound plan refused ({e})");
+                    verify_seal(&words, &table, "bound", Opts::default()).0
+                } else {
+                    v
+                };
                 assert_eq!(v.unwrap().site(), model_want, "{name}: model on the seal");
                 every_query(&table, &words, name, model_want);
             }

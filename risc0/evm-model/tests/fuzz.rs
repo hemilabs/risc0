@@ -79,6 +79,7 @@ fn refusal_kind(msg: &str) -> &'static str {
         ("seal length", "length"),
         ("does not replay", "replay"),
         ("does not reproduce", "path-copies"),
+        ("withheld query's position", "withheld-position"),
     ];
     k.iter()
         .find(|(p, _)| msg.contains(p))
