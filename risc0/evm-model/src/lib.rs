@@ -100,11 +100,11 @@ pub fn is_refusal(e: &anyhow::Error) -> bool {
 mod tests {
     use super::*;
 
-    /// The tests enable `test-hooks` (and risc0-zkp's hooks), and the constant says so.
+    /// The tests enable `test-hooks` (and risc0-zkp's hooks), and the constant says so (checked
+    /// when the test build compiles).
     #[test]
     fn test_hooks_constant_follows_the_features() {
-        assert!(TEST_HOOKS);
-        assert!(risc0_zkp::TEST_HOOKS);
+        const _: () = assert!(TEST_HOOKS && risc0_zkp::TEST_HOOKS);
     }
 
     #[test]
