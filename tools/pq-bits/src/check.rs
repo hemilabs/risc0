@@ -88,7 +88,7 @@ pub const LABEL: LabelNumbers = LabelNumbers {
     toy: 95,
     small_field: 92,
     small_field_ext: 95,
-    conj: 70,
+    conj: 66,
     proven: 37,
 };
 
@@ -163,26 +163,26 @@ pub const PINNED_CONSTANTS: &[(&str, &str)] = &[
 
 /// The pinned figures at 0.1 bit (`pq-bits pins` prints the current ones).
 pub const PINNED_FIGURES: &[(&str, &str)] = &[
-    ("recursion po2 17 k1", "99.9 | 95.5 (98.9) | 84.6 | 49.4 | 62.0 (m=3)"),
-    ("recursion po2 18 v1", "99.8 | 92.5 (98.0) | 78.8 | 45.9 | 46.8 (m=12)"),
-    ("rv32im po2 14 v1", "99.9 | 92.5 (98.1) | 84.1 | 47.8 | 48.1 (m=21)"),
-    ("rv32im po2 15 v1", "99.7 | 92.5 (98.0) | 83.0 | 47.7 | 47.8 (m=18)"),
-    ("rv32im po2 16 v1", "99.5 | 92.5 (98.0) | 81.7 | 47.4 | 47.4 (m=16)"),
-    ("rv32im po2 17 v1", "99.2 | 92.4 (97.8) | 80.2 | 46.7 | 47.0 (m=13)"),
-    ("rv32im po2 18 v1", "98.6 | 92.4 (97.6) | 78.6 | 45.3 | 46.6 (m=12)"),
-    ("rv32im po2 19 v1", "98.0 | 92.4 (97.2) | 76.8 | 43.5 | 46.1 (m=10)"),
-    ("rv32im po2 20 v1", "97.1 | 92.4 (96.7) | 74.9 | 41.5 | 45.5 (m=9)"),
-    ("rv32im po2 21 v1", "96.2 | 92.4 (96.0) | 72.9 | 39.5 | 44.9 (m=8)"),
-    ("rv32im po2 22 v1", "95.3 | 92.3 (95.2) | 71.0 | 37.5 | 44.2 (m=7)"),
+    ("recursion po2 17 k1", "99.9 | 95.5 (98.9) | 78.1 | 49.3 | 62.0 (m=3)"),
+    ("recursion po2 18 v1", "99.8 | 92.5 (98.0) | 77.4 | 45.9 | 46.8 (m=12)"),
+    ("rv32im po2 14 v1", "99.9 | 92.5 (98.1) | 82.5 | 47.8 | 48.1 (m=21)"),
+    ("rv32im po2 15 v1", "99.7 | 92.5 (98.0) | 80.7 | 47.7 | 47.8 (m=18)"),
+    ("rv32im po2 16 v1", "99.5 | 92.5 (98.0) | 78.8 | 47.4 | 47.4 (m=16)"),
+    ("rv32im po2 17 v1", "99.2 | 92.4 (97.8) | 76.9 | 46.7 | 47.0 (m=13)"),
+    ("rv32im po2 18 v1", "98.6 | 92.4 (97.6) | 74.9 | 45.3 | 46.6 (m=12)"),
+    ("rv32im po2 19 v1", "98.0 | 92.4 (97.2) | 72.9 | 43.5 | 46.1 (m=10)"),
+    ("rv32im po2 20 v1", "97.1 | 92.4 (96.7) | 70.9 | 41.5 | 45.5 (m=9)"),
+    ("rv32im po2 21 v1", "96.2 | 92.4 (96.0) | 68.9 | 39.5 | 44.9 (m=8)"),
+    ("rv32im po2 22 v1", "95.3 | 92.3 (95.2) | 66.9 | 37.5 | 44.2 (m=7)"),
     ("keccak po2 14 v1", "100.0 | 92.5 (98.1) | 81.0 | 47.7 | 47.8 (m=18)"),
     ("keccak po2 15 v1", "100.0 | 92.5 (98.1) | 80.0 | 47.5 | 47.5 (m=16)"),
-    ("keccak po2 16 v1", "100.0 | 92.5 (98.1) | 79.0 | 46.8 | 47.1 (m=14)"),
+    ("keccak po2 16 v1", "100.0 | 92.5 (98.1) | 78.9 | 46.8 | 47.1 (m=14)"),
     ("keccak po2 17 v1", "100.0 | 92.5 (98.1) | 77.9 | 45.5 | 46.6 (m=12)"),
     ("keccak po2 18 v1", "100.0 | 92.5 (98.1) | 76.7 | 43.7 | 46.1 (m=10)"),
-    ("recursion po2 17 k1, query PoW not checked", "68.0 | 63.6 (66.9) | 53.6 | 33.2 | 33.7 (m=46)"),
-    ("recursion po2 17 k1, site A PoW not checked", "99.9 | 95.5 (98.9) | 79.0 | 49.4 | 62.0 (m=3)"),
-    ("recursion po2 17 k1, site B PoW not checked", "99.9 | 95.5 (98.9) | 79.3 | 41.4 | 57.0 (m=3)"),
-    ("end to end", "toy 95.3 (rv32im po2 22 v1); small-field toy (p) 92.3 (rv32im po2 22 v1); small-field toy (p^4) 95.2 (rv32im po2 22 v1); Conj. 8.4 71.0 (rv32im po2 22 v1); proven (m=16) 37.5 (rv32im po2 22 v1); proven (best m) 44.2 (rv32im po2 22 v1)"),
+    ("recursion po2 17 k1, query PoW not checked", "68.0 | 63.6 (66.9) | 53.6 | 33.2 | 33.7 (m=45)"),
+    ("recursion po2 17 k1, site A PoW not checked", "99.9 | 95.5 (98.9) | 77.5 | 49.3 | 62.0 (m=3)"),
+    ("recursion po2 17 k1, site B PoW not checked", "99.9 | 95.5 (98.9) | 77.6 | 41.4 | 57.0 (m=3)"),
+    ("end to end", "toy 95.3 (rv32im po2 22 v1); small-field toy (p) 92.3 (rv32im po2 22 v1); small-field toy (p^4) 95.2 (rv32im po2 22 v1); Conj. 8.4 66.9 (rv32im po2 22 v1); proven (m=16) 37.5 (rv32im po2 22 v1); proven (best m) 44.2 (rv32im po2 22 v1)"),
 ];
 
 /// One figure line: toy | small-field over p (over p^4) | Conj. 8.4 | proven m=16 | best m.
@@ -787,7 +787,7 @@ mod tests {
             label_text(&LABEL),
             "hash-based (Poseidon2-BabyBear and Keccak-256, modelled as random oracles): no \
              elliptic-curve or pairing assumption on the verification path; classical ≈95 toy \
-             (upper estimate; ≈92–95 after small-field corrections) / ≈70 conj. / ≈37 proven \
+             (upper estimate; ≈92–95 after small-field corrections) / ≈66 conj. / ≈37 proven \
              bits per stage (composition not proven); roughly half against a quantum adversary"
         );
     }

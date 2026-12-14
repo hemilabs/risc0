@@ -20,10 +20,10 @@
 //!
 //! | term | vendor name | divided by |
 //! |---|---|---|
-//! | `plonk` | `plonk_plookup_error` | |
+//! | `plonk` | `plonk_plookup_error` (× L+ outside the toy regime) | |
 //! | `constraints` (toy only) | `1 / ext_field_size` | |
-//! | `batch` | first term of `e_fri_constant` | site B's 2^bits |
-//! | `fold` | second term of `e_fri_constant` (FRI_FOLD × rounds → the sum of the arities) | |
+//! | `batch` | first term of `e_fri_constant`, less the folds' share | site B's 2^bits |
+//! | `fold` | the folds' share of that term, and the second term of `e_fri_constant` (FRI_FOLD × rounds → the sum of the arities) | |
 //! | `query` | `e_fri_queries` (toy: `RHO^QUERIES`) | the query site's 2^bits |
 //! | `deep` | `e_deep` | site A's 2^bits |
 //! | `ali` | `e_ali` | |
@@ -33,8 +33,34 @@
 //! validity polynomial's degree in `poly_mix` (the constraints are mixed by powers of the one
 //! challenge, [Circuit::mix_degree]), and the DEEP batching mixes one power of its challenge per
 //! register and per check column ([Circuit::batched_polys] = registers + `QUOTIENT_SPLIT` ·
-//! `EXT_SIZE`), which is the batching factor's count and Conjecture 8.4's `l`. The vendor's own
-//! calculator has the same undercount; [vendor_f32] keeps its counts, bit for bit.
+//! `EXT_SIZE`), which is Conjecture 8.4's `l` and, less one, the batching curve's degree. The
+//! vendor's own calculator has the same undercount; [vendor_f32] keeps its counts and its
+//! formulas, bit for bit.
+//!
+//! With the verifier's counts the model also corrects three of the vendor's formulas (the
+//! vendor's port keeps them):
+//!
+//! - The accumulators' term (`plonk`) takes the list size L+ outside the toy regime, as the ALI
+//!   and DEEP terms do: above the unique-decoding radius the data commitment fixes only a list of
+//!   up to L+ codewords, and the prover picks the one it opens after it has seen the accumulator
+//!   mix, which no proof of work precedes. Haböck (ePrint 2022/1216, §5.2, after Thm. 8): the
+//!   L+ blow-up "holds in general for every (public coin) polynomial IOP when replacing
+//!   polynomial oracles by domain-evaluation oracles".
+//! - The batching factor `L - 1/2` of the batched-FRI commit error (Haböck, Thm. 2, eq. (7);
+//!   BCIKS20 Lemma 8.2) is `L - 1` for the batching challenge, the curve of degree `L - 1` that
+//!   site B grinds, plus the FRI folds' share, whose challenges no proof of work precedes. In
+//!   the proof of BCIKS20 Lemma 8.2 that share is `Σ_i (l_i - 1)·ε/(l_0⋯l_i)^2` over the fold
+//!   arities `l_i` (at most `ε/2`), so the proven regime takes it exactly
+//!   ([Protocol::fold_share]); the conjectured regime keeps the `1/2` allotment. Neither is
+//!   divided by site B.
+//! - The proven list size: Guruswami-Sudan with multiplicity m lists at most
+//!   `(m + 1/2)/sqrt(rho)` codewords at agreement `alpha >= sqrt(rho)·(1 + 1/(2m))` (Haböck,
+//!   App. A.2: `a > sqrt((1 + 1/m)·d·n)`, `L < sqrt(m(m+1)/rho)`; BCIKS20 Thm. 1.5), so the
+//!   smallest multiplicity for the FRI agreement `alpha` on the DEEP code of rate `rho+` is
+//!   `m+ = ceil(1/(2·(alpha/sqrt(rho+) - 1)))`, and `L+ = (m+ + 1/2)/sqrt(rho+)` (Haböck,
+//!   Thm. 8). The vendor's calculator puts `biggest_combo` where the relation has 2; the number
+//!   of DEEP points enters only through `rho+ = (n_trace + biggest_combo)/|D|` (Haböck's
+//!   `k+ = k + 2` for two points).
 //!
 //! Site A sits after the check root's commit and before the DEEP point `z`, so it divides only
 //! the term of `z`; site B after the commit of the DEEP evaluations and before the batching
@@ -227,6 +253,21 @@ impl Protocol {
         out
     }
 
+    /// The FRI folds' share of the batched-FRI proximity-gap error for a polynomial of `degree`
+    /// coefficients, in units of that error: `Σ_i (l_i - 1)/(l_0⋯l_i)^2` over the round arities
+    /// `l_i` (BCIKS20, proof of Lemma 8.2: round i's correlated-agreement error is the first
+    /// one's scaled by the square of its domain's size, `|D_(i+1)|^2/|D_0|^2`). At most 1/2.
+    pub fn fold_share(&self, degree: usize) -> f64 {
+        let mut prod = 1.0f64;
+        self.fri_round_arities(degree)
+            .into_iter()
+            .map(|a| {
+                prod *= a as f64;
+                (a as f64 - 1.0) / (prod * prod)
+            })
+            .sum()
+    }
+
     /// The same protocol with the query proof of work not checked (the ablation of App. F.4).
     pub fn without_query_pow(self) -> Self {
         Self {
@@ -336,8 +377,18 @@ struct Setup<R> {
     w_accum: R,
     /// The ALI factor.
     ali_count: R,
-    /// The batching factor.
+    /// The batching factor (site B divides it).
     batch_factor: R,
+    /// The FRI folds' share of the proximity-gap error in the proven regime (no proof of work
+    /// divides it); 0 for the vendor's form, which keeps it in the batching factor.
+    fold_share_proven: R,
+    /// The same in the conjectured regime.
+    fold_share_conj: R,
+    /// Whether the accumulators' term takes the list size outside the toy regime.
+    plonk_list: bool,
+    /// The factor of the Johnson multiplicity relation `m+ = 1/(factor·(alpha/sqrt(rho+) - 1))`:
+    /// 2 (Guruswami-Sudan); the vendor's calculator has `biggest_combo`.
+    johnson_factor: R,
     /// Conjecture 8.4's `l`.
     conj_l: R,
     max_degree: R,
@@ -368,19 +419,34 @@ fn setup<R: Real>(c: &Circuit, p: &Protocol, po2: usize, counts: Counts) -> Setu
     };
     let max_degree = R::from_usize(MAX_DEGREE);
     let num_segment_polynomials = max_degree - R::from_f64(1.0);
-    let (ali_count, batch_factor, conj_l) = match counts {
+    let biggest_combo = R::from_usize(c.biggest_combo);
+    let half = R::from_f64(0.5);
+    let zero = R::from_f64(0.0);
+    let (ali_count, batch_factor, conj_l, fold_share_proven, fold_share_conj) = match counts {
         // The vendor's operations in its order (`list_terms`, `e_proximity_gap`).
         Counts::Vendor => (
             n_trace_polys,
-            n_trace_polys + num_segment_polynomials - R::from_f64(0.5),
+            n_trace_polys + num_segment_polynomials - half,
             n_trace_polys,
+            zero,
+            zero,
         ),
         Counts::Verifier => {
             let n = R::from_usize(c.batched_polys());
-            (R::from_usize(c.mix_degree), n - R::from_f64(0.5), n)
+            let one = R::from_f64(1.0);
+            (
+                R::from_usize(c.mix_degree),
+                n - one,
+                n,
+                R::from_f64(p.fold_share(1 << po2)),
+                half,
+            )
         }
     };
-    let biggest_combo = R::from_usize(c.biggest_combo);
+    let (plonk_list, johnson_factor) = match counts {
+        Counts::Vendor => (false, biggest_combo),
+        Counts::Verifier => (true, R::from_f64(2.0)),
+    };
     let field_size = R::from_usize(baby_bear::P as usize);
     let ext_field_size = field_size.powf(R::from_usize(EXT_SIZE));
     let coeffs_size = (1usize << po2) * EXT_SIZE;
@@ -392,6 +458,10 @@ fn setup<R: Real>(c: &Circuit, p: &Protocol, po2: usize, counts: Counts) -> Setu
         w_accum,
         ali_count,
         batch_factor,
+        fold_share_proven,
+        fold_share_conj,
+        plonk_list,
+        johnson_factor,
         conj_l,
         max_degree,
         num_segment_polynomials,
@@ -424,8 +494,9 @@ impl<R: Real> Setup<R> {
         numerator / denominator
     }
 
-    /// `soundness_error` with the grinding factors, as [Terms].
-    fn list_terms(&self, theta: R, e_proximity_gap: R, l_plus: R, m: R) -> Terms<R> {
+    /// `soundness_error` with the grinding factors, as [Terms]; `fold_share` is the folds' share
+    /// of the proximity-gap error, which no proof of work divides.
+    fn list_terms(&self, theta: R, e_proximity_gap: R, l_plus: R, m: R, fold_share: R) -> Terms<R> {
         let batch = self.batch_factor * e_proximity_gap * self.site_b_grind;
         let query = (R::from_f64(1.0) - theta).powi(self.queries) * self.query_grind;
         let h_plus = self.trace_domain_size + self.biggest_combo;
@@ -434,12 +505,22 @@ impl<R: Real> Setup<R> {
         let denominator = self.ext_field_size - self.trace_domain_size - self.lde_domain_size;
         let deep = l_plus * numerator / denominator * self.site_a_grind;
         let ali = l_plus * self.ali_count / self.ext_field_size;
+        let plonk = if self.plonk_list {
+            l_plus * self.plonk_plookup_error()
+        } else {
+            self.plonk_plookup_error()
+        };
+        let fold = if fold_share == R::from_f64(0.0) {
+            self.fold_term(m)
+        } else {
+            fold_share * e_proximity_gap + self.fold_term(m)
+        };
         Terms {
             toy: false,
-            plonk: self.plonk_plookup_error(),
+            plonk,
             constraints: R::from_f64(0.0),
             batch,
-            fold: self.fold_term(m),
+            fold,
             query,
             deep,
             ali,
@@ -491,7 +572,7 @@ pub fn terms_counted<R: Real>(
                 let epsilon_plus = one - rho_plus - theta;
                 (s.lde_domain_size / epsilon_plus).powi(1)
             };
-            s.list_terms(theta, e_proximity_gap, l_plus, m)
+            s.list_terms(theta, e_proximity_gap, l_plus, m, s.fold_share_conj)
         }
         Regime::Proven { m } => {
             // `proven` and `e_proximity_gap_proven`.
@@ -501,12 +582,16 @@ pub fn terms_counted<R: Real>(
             let alpha = (one + one / (R::from_f64(2.0) * m)) * s.rho.sqrt();
             let theta = one - alpha;
             let l_plus = {
+                // The DEEP code's rate (k+ = k + the number of DEEP points), the smallest
+                // Guruswami-Sudan multiplicity whose agreement bound the FRI agreement alpha meets,
+                // `alpha >= sqrt(rho+)·(1 + 1/(2·m+))`, and its list size `(m+ + 1/2)/sqrt(rho+)`
+                // (see the module docs; the vendor's form has biggest_combo for the 2).
                 let rho_plus = (s.trace_domain_size + s.biggest_combo) / s.lde_domain_size;
-                let m_plus = one / (s.biggest_combo * (alpha / rho_plus.sqrt() - one));
+                let m_plus = one / (s.johnson_factor * (alpha / rho_plus.sqrt() - one));
                 let m_plus = m_plus.ceil();
                 (m_plus + R::from_f64(0.5)) / rho_plus.sqrt()
             };
-            s.list_terms(theta, e_proximity_gap, l_plus, m)
+            s.list_terms(theta, e_proximity_gap, l_plus, m, s.fold_share_proven)
         }
     }
 }
@@ -757,10 +842,10 @@ mod tests {
         assert_eq!(tenth(k2.proven_best), "63.0");
     }
 
-    /// The figures with the verifier's counts against the vendor's: the k1 stage's ALI term
-    /// (no PoW site before `poly_mix`) and batching term move by a fraction of a bit, the
-    /// binding terms stay (query under Conj. 8.4, batching under the proven bound), and the
-    /// end-to-end proven figure (rv32im po2 22) drops below 37.55.
+    /// The figures with the verifier's counts and corrected formulas against the vendor's: under
+    /// Conj. 8.4 the accumulators' term takes the list size and binds the k1 stage (78.1; it was
+    /// the query term's 84.6) and every v1 instance; the proven list size L+ is 70, not 26, and
+    /// the folds' share of the batching factor is not ground by site B (proven m = 16: 49.3).
     #[test]
     fn verifier_counts() {
         let k1 = Protocol::from(&StarkParams::K1);
@@ -772,7 +857,7 @@ mod tests {
         };
         assert_eq!(
             f3(&figures(&REC, &k1, 17)),
-            "99.874 / 84.601 / 49.422 / 62.033 (m=3)"
+            "99.874 / 78.118 / 49.309 / 62.019 (m=3)"
         );
         assert_eq!(
             f3(&figures_counted(&REC, &k1, 17, Counts::Vendor)),
@@ -795,27 +880,100 @@ mod tests {
         );
         assert_eq!(
             (bits(pw.ali), bits(pv.ali)),
-            ("111.58".into(), "108.13".into())
+            ("111.58".into(), "106.70".into())
+        );
+        assert_eq!(
+            (bits(pw.deep), bits(pv.deep)),
+            ("107.61".into(), "106.18".into())
         );
         assert_eq!(
             (bits(pw.batch), bits(pv.batch)),
-            ("49.52".into(), "49.42".into())
+            ("49.52".into(), "49.43".into())
         );
-        assert_eq!(cv.binding().0, "query");
+        // The folds' share, unground: 0.0588 of the proximity-gap error under the proven bound,
+        // 1/2 under Conj. 8.4.
+        assert_eq!(
+            (bits(pv.fold), bits(cv.fold)),
+            ("52.99".into(), "87.58".into())
+        );
+        assert_eq!(cv.binding().0, "plonk");
         assert_eq!(pv.binding().0, "batch");
-        // The ALI term is 0.5 bit from site A's DEEP term and 1.9 from the query term.
+        // The accumulators' term: 103.46 bits with no list size (the toy regime and the vendor's
+        // form), 78.14 with Conj. 8.4's, 97.33 with the proven one's.
+        let toy = terms::<f64>(&REC, &k1, 17, Regime::Toy);
+        assert_eq!(bits(toy.plonk), "103.46");
+        assert_eq!(
+            (bits(cw.plonk), bits(pw.plonk)),
+            ("103.46".into(), "103.46".into())
+        );
+        assert_eq!(
+            (bits(cv.plonk), bits(pv.plonk)),
+            ("78.14".into(), "97.33".into())
+        );
+        // Unchanged: site A's DEEP term, the ALI term and the query term under Conj. 8.4.
         assert_eq!(bits(cv.deep), "86.98");
+        assert_eq!(bits(cv.ali), "87.51");
         assert_eq!(bits(cv.query), "85.58");
 
         let v1 = Protocol::from(&StarkParams::V1);
         assert_eq!(
             f3(&figures(&RV, &v1, 22)),
-            "95.300 / 70.953 / 37.532 / 44.240 (m=7)"
+            "95.300 / 66.942 / 37.534 / 44.241 (m=7)"
         );
         assert_eq!(
             f3(&figures(&REC, &v1, 18)),
-            "99.759 / 78.842 / 45.947 / 46.766 (m=12)"
+            "99.759 / 77.446 / 45.949 / 46.767 (m=12)"
         );
+    }
+
+    /// The proven list size: the smallest Guruswami-Sudan multiplicity m+ whose agreement bound
+    /// `sqrt(rho+)·(1 + 1/(2m+))` the FRI agreement meets, and `L+ = (m+ + 1/2)/sqrt(rho+)`:
+    /// 70 at m = 16 and 18 at m = 3 for the k1 stage (the vendor's form gives 26 and 10).
+    #[test]
+    fn proven_list_size() {
+        let k1 = Protocol::from(&StarkParams::K1);
+        let ext = (baby_bear::P as f64).powi(EXT_SIZE as i32);
+        let l_plus = |m: f64, counts| {
+            let t = terms_counted::<f64>(&REC, &k1, 17, Regime::Proven { m }, counts);
+            let ali_count = match counts {
+                Counts::Verifier => REC.mix_degree,
+                Counts::Vendor => REC.n_trace_polys(),
+            };
+            t.ali * ext / ali_count as f64
+        };
+        let rho_plus = ((1u64 << 17) + 6) as f64 / (16u64 << 17) as f64;
+        for (m, want, vendor) in [(16.0, 70.0, 26.0), (3.0, 18.0, 10.0)] {
+            let alpha = (1.0 + 1.0 / (2.0 * m)) * (1.0f64 / 16.0).sqrt();
+            let m_plus = (1.0 / (2.0 * (alpha / rho_plus.sqrt() - 1.0))).ceil();
+            // The agreement bound of m+ is met, and m+ - 1's is not.
+            assert!(rho_plus.sqrt() * (1.0 + 1.0 / (2.0 * m_plus)) <= alpha);
+            assert!(rho_plus.sqrt() * (1.0 + 1.0 / (2.0 * (m_plus - 1.0))) > alpha);
+            assert!(((m_plus + 0.5) / rho_plus.sqrt() - want).abs() < 0.5);
+            assert!((l_plus(m, Counts::Verifier) - want).abs() < 0.5, "m = {m}");
+            assert!((l_plus(m, Counts::Vendor) - vendor).abs() < 0.5, "m = {m}");
+        }
+    }
+
+    /// The folds' share of the batched-FRI error, `Σ_i (l_i - 1)/(l_0⋯l_i)^2`: 0.0588 for the
+    /// k1 stage's arities 16, 16, 8, at most 1/2 for any arities.
+    #[test]
+    fn fold_share() {
+        let k1 = Protocol::from(&StarkParams::K1);
+        let share = k1.fold_share(1 << 17);
+        assert!((share - (15.0 / 256.0 + 15.0 / 65_536.0 + 7.0 / 4_194_304.0)).abs() < 1e-15);
+        assert_eq!(format!("{share:.6}"), "0.058824");
+        let v1 = Protocol::from(&StarkParams::V1);
+        for po2 in 13..=24 {
+            assert!(v1.fold_share(1 << po2) <= 0.5);
+            assert!(k1.fold_share(1 << po2) <= 0.5);
+        }
+        let halving = Protocol {
+            fri_arities: &[2],
+            fri_stop_degree: 1,
+            ..k1
+        };
+        assert!(halving.fold_share(1 << 20) <= 0.5);
+        assert!(halving.fold_share(1 << 20) > 0.33);
     }
 
     /// N6 prints the stage's small-field toy as `17 · -log2(α*(1/16, 31)) + 32` = 95.6: the
