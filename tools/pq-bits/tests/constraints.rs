@@ -14,8 +14,8 @@
 
 //! The constraint-file reader against the circuits' own `poly_ext` (the keccak circuit's is
 //! private): the power of `poly_mix` the result carries, the validity polynomial's exact degree
-//! in `poly_mix` (finite differences over integer points), and its exact degree in the trace
-//! values along a random line.
+//! in `poly_mix` (finite differences over integer points), and its exact degrees in the trace
+//! values and in the accumulator mix (the `mix` globals) along a random line.
 
 use pq_bits::inputs::CircuitId;
 use risc0_zkp::{
@@ -93,8 +93,24 @@ fn counts_hold<C: PolyExt<BabyBear> + CircuitInfo + TapsProvider>(c: &C, id: Cir
         .collect();
     assert_ne!(finite_difference(&line, e), Fp4::ZERO, "{}", id.name());
     assert_eq!(finite_difference(&line, e + 1), Fp4::ZERO, "{}", id.name());
+
+    // Along a line in the accumulator mix, the degree is the reader's.
+    let a = k.accum_degree;
+    let w: Vec<Fp> = mix.iter().map(|_| r.elem()).collect();
+    let line: Vec<Fp4> = (0..=a + 1)
+        .map(|t| {
+            let t = Fp::from_u64(t as u64);
+            let mix_t: Vec<Fp> = mix.iter().zip(&w).map(|(m, w)| *m + t * *w).collect();
+            c.poly_ext(&x, &u, &[&out, &mix_t]).tot
+        })
+        .collect();
+    if a > 0 {
+        assert_ne!(finite_difference(&line, a), Fp4::ZERO, "{}", id.name());
+    }
+    assert_eq!(finite_difference(&line, a + 1), Fp4::ZERO, "{}", id.name());
     println!(
-        "{}: poly_mix^{} carried, degree {d} in poly_mix, constraint degree {e}",
+        "{}: poly_mix^{} carried, degree {d} in poly_mix, constraint degree {e}, degree {a} in \
+         the accumulator mix",
         id.name(),
         k.mix_powers
     );

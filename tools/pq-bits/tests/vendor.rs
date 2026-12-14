@@ -16,8 +16,12 @@
 
 use pq_bits::{check, inputs::CircuitId, model, taps};
 use risc0_zkp::{
-    adapter::TapsProvider, field::baby_bear::BabyBear, hal::cpu::CpuHal, prove::soundness,
-    taps::TapSet, MAX_CYCLES_PO2, MIN_CYCLES_PO2,
+    adapter::TapsProvider,
+    field::baby_bear::BabyBear,
+    hal::cpu::CpuHal,
+    prove::soundness,
+    taps::{TapData, TapSet},
+    MAX_CYCLES_PO2, MIN_CYCLES_PO2,
 };
 
 type Hal = CpuHal<BabyBear>;
@@ -80,7 +84,13 @@ fn same_taps(a: &TapSet, b: &TapSet) -> bool {
         && a.group_names == b.group_names
 }
 
-/// The tap-file reader gives the crates' own tap sets (the keccak circuit's is private).
+/// The keccak circuit's tap set as its crate defines it (private there: its generated file).
+mod keccak_taps {
+    include!("../../../risc0/circuit/keccak/src/zirgen/taps.rs");
+}
+
+/// The tap-file reader gives the crates' own tap sets; the keccak circuit's is its generated
+/// `TAPSET` (3,631 taps), which differs from the recursion circuit's.
 #[test]
 fn parsed_tap_sets_equal_the_crates() {
     assert!(same_taps(
@@ -91,8 +101,46 @@ fn parsed_tap_sets_equal_the_crates() {
         &CircuitId::Recursion.tap_set().unwrap(),
         risc0_circuit_recursion::CircuitImpl.get_taps()
     ));
+    let keccak = CircuitId::Keccak.tap_set().unwrap();
+    assert!(same_taps(&keccak, keccak_taps::TAPSET));
+    assert_eq!(keccak.taps.len(), 3_631);
     assert!(!same_taps(
-        &CircuitId::Keccak.tap_set().unwrap(),
+        &keccak,
         risc0_circuit_recursion::CircuitImpl.get_taps()
     ));
+}
+
+/// `base` with other taps.
+fn with_taps<'a>(base: &TapSet<'a>, taps: &'a [TapData]) -> TapSet<'a> {
+    TapSet {
+        taps,
+        combo_taps: base.combo_taps,
+        combo_begin: base.combo_begin,
+        group_begin: base.group_begin,
+        combos_count: base.combos_count,
+        reg_count: base.reg_count,
+        tot_combo_backs: base.tot_combo_backs,
+        group_names: base.group_names,
+    }
+}
+
+/// The comparison sees a keccak tap set one tap short, and one with a tap's back changed.
+#[test]
+fn tap_set_comparison_sees_a_changed_tap() {
+    let keccak = CircuitId::Keccak.tap_set().unwrap();
+    let short = with_taps(&keccak, &keccak.taps[..keccak.taps.len() - 1]);
+    assert!(!same_taps(&short, keccak_taps::TAPSET));
+    let taps: Vec<TapData> = keccak
+        .taps
+        .iter()
+        .enumerate()
+        .map(|(i, t)| TapData {
+            offset: t.offset,
+            back: t.back + u16::from(i == 100),
+            group: t.group,
+            combo: t.combo,
+            skip: t.skip,
+        })
+        .collect();
+    assert!(!same_taps(&with_taps(&keccak, &taps), keccak_taps::TAPSET));
 }

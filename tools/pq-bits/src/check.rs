@@ -20,7 +20,9 @@
 //! * a pinned constant changed (protocol parameters, tap-derived circuit parameters, the
 //!   constraint files' counts, po2s, control roots and ID counts, the vendor calculator's
 //!   constants), or a circuit's constraint degree exceeds what the check polynomial holds;
-//! * a figure changed at 0.1 bit, or the k1 stage binds an end-to-end figure;
+//! * a figure changed at 0.1 bit, a term of the k1 stage or of the end-to-end instance at
+//!   0.01 bit (each regime's terms, so a change to one term in one regime fails even when no
+//!   figure moves), or the k1 stage binds an end-to-end figure;
 //! * the port no longer reproduces the vendor's own test values bit for bit;
 //! * the risc0 revision or a source defining the roots changed, or the guest library names an
 //!   unconfirmed root, until the assumption-root list is re-confirmed and [CONFIRMED] updated;
@@ -148,6 +150,18 @@ pub const PINNED_CONSTANTS: &[(&str, &str)] = &[
         "circuit keccak (poly_mix degree, batched polynomials, constraint degree)",
         "15941, 1114, 5",
     ),
+    (
+        "circuit recursion (constraints reading the accumulator mix, degree in it, degree sum)",
+        "80, 3, 188",
+    ),
+    (
+        "circuit rv32im (constraints reading the accumulator mix, degree in it, degree sum)",
+        "151, 31, 524",
+    ),
+    (
+        "circuit keccak (constraints reading the accumulator mix, degree in it, degree sum)",
+        "0, 0, 0",
+    ),
     ("KECCAK_IDENTITY_PO2", "17"),
     ("RECURSION_PO2 (risc0-zkvm)", "18"),
     ("RECURSION_PO2 (risc0-circuit-keccak)", "18"),
@@ -188,6 +202,12 @@ pub const PINNED_FIGURES: &[(&str, &str)] = &[
     ("recursion po2 17 k1, query PoW not checked", "68.0 | 63.6 (66.9) | 53.6 | 33.2 | 33.7 (m=45)"),
     ("recursion po2 17 k1, site A PoW not checked", "99.9 | 95.5 (98.9) | 77.5 | 49.3 | 62.0 (m=3)"),
     ("recursion po2 17 k1, site B PoW not checked", "99.9 | 95.5 (98.9) | 77.6 | 41.4 | 57.0 (m=3)"),
+    ("recursion po2 17 k1 terms, Conj. 8.4", "plonk 78.14 | batch 87.35 | fold 87.58 | query 85.58 | deep 86.98 | ali 87.51"),
+    ("recursion po2 17 k1 terms, proven (m=16)", "plonk 97.33 | batch 49.43 | fold 52.99 | query 65.25 | deep 106.18 | ali 106.70"),
+    ("recursion po2 17 k1 terms, proven (best m)", "plonk 99.29 | batch 65.09 | fold 68.65 | query 62.22 | deep 108.14 | ali 108.66"),
+    ("rv32im po2 22 v1 terms, Conj. 8.4", "plonk 67.03 | batch 76.57 | fold 85.54 | query 86.85 | deep 70.98 | ali 82.34"),
+    ("rv32im po2 22 v1 terms, proven (m=16)", "plonk 90.23 | batch 37.54 | fold 49.99 | query 47.78 | deep 94.18 | ali 105.53"),
+    ("rv32im po2 22 v1 terms, proven (best m)", "plonk 91.27 | batch 45.50 | fold 57.95 | query 45.02 | deep 95.22 | ali 106.57"),
     ("end to end", "toy 95.3 (rv32im po2 22 v1); small-field toy (p) 92.3 (rv32im po2 22 v1); small-field toy (p^4) 95.2 (rv32im po2 22 v1); Conj. 8.4 66.9 (rv32im po2 22 v1); proven (m=16) 37.5 (rv32im po2 22 v1); proven (best m) 44.2 (rv32im po2 22 v1)"),
 ];
 
@@ -203,6 +223,39 @@ pub fn figure_line(f: &Figures) -> String {
         tenth(f.proven_best),
         f.best_m
     )
+}
+
+/// The terms of `row` at 0.01 bit in each list-decoding regime (Conjecture 8.4 and proven at
+/// m = 16 and at the best m): one pinned line per regime.
+pub fn term_lines(row: &Row) -> Vec<(String, String)> {
+    let c = row.instance.circuit.circuit().unwrap();
+    let p = row.instance.protocol.protocol();
+    let m = model::VENDOR_M as f64;
+    [
+        ("Conj. 8.4", model::Regime::Conjectured { m }),
+        ("proven (m=16)", model::Regime::Proven { m }),
+        (
+            "proven (best m)",
+            model::Regime::Proven {
+                m: row.figures.best_m as f64,
+            },
+        ),
+    ]
+    .into_iter()
+    .map(|(name, regime)| {
+        let t = model::terms::<f64>(&c, &p, row.instance.po2, regime);
+        let terms: Vec<String> = t
+            .named()
+            .iter()
+            .filter(|(_, v)| *v > 0.0)
+            .map(|(n, v)| format!("{n} {:.2}", -v.log2()))
+            .collect();
+        (
+            format!("{} terms, {name}", row.instance.key()),
+            terms.join(" | "),
+        )
+    })
+    .collect()
 }
 
 /// Which figure of [Figures].
@@ -327,6 +380,10 @@ impl Summary {
         for (n, f) in &self.k1_ablations {
             out.push((format!("recursion po2 17 k1, {n}"), figure_line(f)));
         }
+        for key in ["recursion po2 17 k1", "rv32im po2 22 v1"] {
+            let r = self.rows.iter().find(|r| r.instance.key() == key).unwrap();
+            out.extend(term_lines(r));
+        }
         let e2e = self
             .end_to_end
             .iter()
@@ -389,6 +446,19 @@ pub fn constants() -> Result<Vec<(String, String)>, InputError> {
                 c.name()
             ),
             format!("{}, {}, {}", x.mix_degree, x.batched_polys(), x.max_degree),
+        );
+    }
+    for c in CircuitId::ALL {
+        let k = c.constraints()?;
+        put(
+            format!(
+                "circuit {} (constraints reading the accumulator mix, degree in it, degree sum)",
+                c.name()
+            ),
+            format!(
+                "{}, {}, {}",
+                k.accum_constraints, k.accum_degree, k.accum_degree_sum
+            ),
         );
     }
     put(

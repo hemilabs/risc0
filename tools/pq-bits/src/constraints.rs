@@ -22,7 +22,13 @@
 //!   Schwartz-Zippel factor is that degree, not the number of trace columns;
 //! * the largest constraint degree in the trace values (`Get` taps degree 1, constants and
 //!   globals 0, a product the sum, a sum the maximum; an `AndCond` adds its condition's
-//!   degree), which the check polynomial's `QUOTIENT_SPLIT` parts must hold.
+//!   degree), which the check polynomial's `QUOTIENT_SPLIT` parts must hold;
+//! * the constraints that read the accumulator mix (the `mix` globals, `GetGlobal(1, _)`, each
+//!   degree 1): how many, the validity polynomial's degree in them, and their degrees summed
+//!   over every constraint (every branch counted). The calculator's accumulator term does not
+//!   take these: it has the vendor's heuristic degree, `(w_accum / 4)·(MAX_DEGREE − 2)` per row
+//!   (`model`'s `plonk_plookup_error`). `pq-bits check` pins them, so a change to the
+//!   accumulator constraints fails it until the heuristic is re-examined.
 //!
 //! The files are read from the checkout (the keccak circuit's is 23 MB): like the tap files,
 //! all three the same way, and the tests require the result to equal what the recursion and
@@ -57,15 +63,36 @@ pub struct Constraints {
     pub mix_degree: usize,
     /// Largest degree of a constraint in the trace values (with its conditions).
     pub max_degree: usize,
+    /// Constraints of the validity polynomial that read the accumulator mix (with their
+    /// conditions), each counted as often as the polynomial holds it (a shared constraint chain
+    /// under several conditions counts once per condition).
+    pub accum_constraints: usize,
+    /// Degree of the validity polynomial in the accumulator mix (with conditions).
+    pub accum_degree: usize,
+    /// Those constraints' degrees in the accumulator mix, summed (every branch counted, as if
+    /// all were active in one row).
+    pub accum_degree_sum: usize,
 }
 
-/// A mix state's symbolic summary: `mul`'s power of `poly_mix`, `tot`'s degree in `poly_mix`
-/// and in the trace values (`None`: `tot` is zero).
+/// A mix state's symbolic summary: `mul`'s power of `poly_mix`, `tot`'s degree in `poly_mix`,
+/// in the trace values and in the accumulator mix (`None`: `tot` is zero), and `tot`'s
+/// constraints: how many, how many read the accumulator mix, and their degrees in it summed.
 #[derive(Clone, Copy)]
 struct Mix {
     mul: usize,
     tot_mix: Option<usize>,
     tot_trace: Option<usize>,
+    tot_accum: Option<usize>,
+    count: usize,
+    accum_count: usize,
+    accum_sum: usize,
+}
+
+/// A value's degree in the trace values and in the accumulator mix.
+#[derive(Clone, Copy)]
+struct Fp {
+    trace: usize,
+    accum: usize,
 }
 
 fn args(s: &str, n: usize, what: &str) -> Result<Vec<usize>, ParseError> {
@@ -91,7 +118,7 @@ fn args(s: &str, n: usize, what: &str) -> Result<Vec<usize>, ParseError> {
 
 /// The counts of a constraint file's source.
 pub fn analyze(src: &str) -> Result<Constraints, ParseError> {
-    let mut fp: Vec<usize> = Vec::new();
+    let mut fp: Vec<Fp> = Vec::new();
     let mut mix: Vec<Mix> = Vec::new();
     let mut steps = 0;
     let mut constraints = 0;
@@ -120,7 +147,7 @@ pub fn analyze(src: &str) -> Result<Constraints, ParseError> {
         }
         let op = &code[at + "PolyExtStep::".len()..];
         let name: String = op.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-        let fp_ref = |i: usize, fp: &[usize]| {
+        let fp_ref = |i: usize, fp: &[Fp]| {
             fp.get(i)
                 .copied()
                 .ok_or_else(|| ParseError(format!("step {steps}: fp {i} not yet defined")))
@@ -133,34 +160,48 @@ pub fn analyze(src: &str) -> Result<Constraints, ParseError> {
         match name.as_str() {
             "Const" => {
                 args(op, 1, "Const")?;
-                fp.push(0);
+                fp.push(Fp { trace: 0, accum: 0 });
             }
             "ConstExt" => {
                 args(op, 4, "ConstExt")?;
-                fp.push(0);
+                fp.push(Fp { trace: 0, accum: 0 });
             }
             "Get" => {
                 args(op, 1, "Get")?;
-                fp.push(1);
+                fp.push(Fp { trace: 1, accum: 0 });
             }
             "GetGlobal" => {
-                args(op, 2, "GetGlobal")?;
-                fp.push(0);
+                // Globals 0 are the outputs, 1 the accumulator mix.
+                let a = args(op, 2, "GetGlobal")?;
+                fp.push(Fp {
+                    trace: 0,
+                    accum: usize::from(a[0] == 1),
+                });
             }
             "Add" | "Sub" => {
                 let a = args(op, 2, &name)?;
-                let d = fp_ref(a[0], &fp)?.max(fp_ref(a[1], &fp)?);
-                fp.push(d);
+                let (x, y) = (fp_ref(a[0], &fp)?, fp_ref(a[1], &fp)?);
+                fp.push(Fp {
+                    trace: x.trace.max(y.trace),
+                    accum: x.accum.max(y.accum),
+                });
             }
             "Mul" => {
                 let a = args(op, 2, "Mul")?;
-                let d = fp_ref(a[0], &fp)? + fp_ref(a[1], &fp)?;
-                fp.push(d);
+                let (x, y) = (fp_ref(a[0], &fp)?, fp_ref(a[1], &fp)?);
+                fp.push(Fp {
+                    trace: x.trace + y.trace,
+                    accum: x.accum + y.accum,
+                });
             }
             "True" => mix.push(Mix {
                 mul: 0,
                 tot_mix: None,
                 tot_trace: None,
+                tot_accum: None,
+                count: 0,
+                accum_count: 0,
+                accum_sum: 0,
             }),
             "AndEqz" => {
                 let a = args(op, 2, "AndEqz")?;
@@ -170,7 +211,11 @@ pub fn analyze(src: &str) -> Result<Constraints, ParseError> {
                 mix.push(Mix {
                     mul: chain.mul + 1,
                     tot_mix: chain.tot_mix.max(Some(chain.mul)),
-                    tot_trace: chain.tot_trace.max(Some(inner)),
+                    tot_trace: chain.tot_trace.max(Some(inner.trace)),
+                    tot_accum: chain.tot_accum.max(Some(inner.accum)),
+                    count: chain.count + 1,
+                    accum_count: chain.accum_count + usize::from(inner.accum > 0),
+                    accum_sum: chain.accum_sum + inner.accum,
                 });
             }
             "AndCond" => {
@@ -178,10 +223,20 @@ pub fn analyze(src: &str) -> Result<Constraints, ParseError> {
                 let chain = mix_ref(a[0], &mix)?;
                 let cond = fp_ref(a[1], &fp)?;
                 let inner = mix_ref(a[2], &mix)?;
+                // The condition multiplies each of the inner constraints.
+                let (inner_count, inner_sum) = if cond.accum > 0 {
+                    (inner.count, inner.accum_sum + cond.accum * inner.count)
+                } else {
+                    (inner.accum_count, inner.accum_sum)
+                };
                 mix.push(Mix {
                     mul: chain.mul + inner.mul,
                     tot_mix: chain.tot_mix.max(inner.tot_mix.map(|d| chain.mul + d)),
-                    tot_trace: chain.tot_trace.max(inner.tot_trace.map(|d| cond + d)),
+                    tot_trace: chain.tot_trace.max(inner.tot_trace.map(|d| cond.trace + d)),
+                    tot_accum: chain.tot_accum.max(inner.tot_accum.map(|d| cond.accum + d)),
+                    count: chain.count + inner.count,
+                    accum_count: chain.accum_count + inner_count,
+                    accum_sum: chain.accum_sum + inner_sum,
                 });
             }
             other => return err(format!("step {steps}: unknown step `{other}`")),
@@ -206,6 +261,9 @@ pub fn analyze(src: &str) -> Result<Constraints, ParseError> {
         max_degree: out
             .tot_trace
             .ok_or_else(|| ParseError("no constraint".into()))?,
+        accum_constraints: out.accum_count,
+        accum_degree: out.tot_accum.unwrap_or(0),
+        accum_degree_sum: out.accum_sum,
     })
 }
 

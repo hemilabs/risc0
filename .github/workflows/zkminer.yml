@@ -58,7 +58,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: >-
           bash ./.github/scripts/cargo-test-expect.sh src/lib.rs=23 tests/constraints.rs=2
-          tests/vendor.rs=3 -- -p pq-bits
+          tests/vendor.rs=4 -- -p pq-bits
       - name: Security figures (pq-bits check)
         if: ${{ !cancelled() }}
         run: cargo run -p pq-bits -- check

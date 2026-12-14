@@ -253,6 +253,9 @@ pub const TAPSET: &TapSet = &TapSet::<'static> {
         mix_powers: 1,
         mix_degree: 0,
         max_degree: 1,
+        accum_constraints: 0,
+        accum_degree: 0,
+        accum_degree_sum: 0,
     };
 
     #[test]

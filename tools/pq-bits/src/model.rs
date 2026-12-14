@@ -202,8 +202,11 @@ pub enum Counts {
     /// The vendor calculator's: the trace columns as the ALI factor and Conjecture 8.4's `l`,
     /// and `columns + (MAX_DEGREE - 1) - 1/2` as the batching factor.
     Vendor,
-    /// The verifier's: [Circuit::mix_degree] as the ALI factor, [Circuit::batched_polys] as
-    /// Conjecture 8.4's `l` and, less 1/2, as the batching factor.
+    /// The verifier's: [Circuit::mix_degree] as the ALI factor, [Circuit::batched_polys] (N)
+    /// as Conjecture 8.4's `l`, and N − 1 as the batching factor (the degree of the batching
+    /// curve, which site B grinds); the FRI folds' share of the proximity-gap error goes to the
+    /// fold term, which no proof of work divides ([Protocol::fold_share] in the proven regime,
+    /// 1/2 under Conjecture 8.4).
     Verifier,
 }
 
@@ -481,6 +484,13 @@ fn setup<R: Real>(c: &Circuit, p: &Protocol, po2: usize, counts: Counts) -> Setu
 }
 
 impl<R: Real> Setup<R> {
+    /// The accumulator (PLONK/plookup) term: the vendor calculator's heuristic degree in the
+    /// accumulator challenge, `(w_accum / EXT_SIZE)·(MAX_DEGREE − 2)` per row, over `n` rows
+    /// and the extension field. It is not derived from the constraints; `pq-bits check` pins
+    /// what the constraint files say about them (`crate::constraints`: how many constraints read
+    /// the accumulator mix, the validity polynomial's degree in it, the degrees summed over
+    /// every branch), so a change to the accumulator constraints fails the check until this
+    /// heuristic is re-examined.
     fn plonk_plookup_error(&self) -> R {
         self.w_accum / R::from_usize(EXT_SIZE)
             * (self.max_degree - R::from_f64(2.0))
