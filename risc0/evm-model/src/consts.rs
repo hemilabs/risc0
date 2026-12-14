@@ -66,6 +66,10 @@ pub const FIN_LEN: usize = 992;
 /// `coeff_u` limb 11 is sent as 16 bytes (< P⁴: `coeff_u[23]` = 0, App. C.2).
 pub const CU_SHORT_LIMB: usize = 11;
 pub const CU_SHORT_BYTES: usize = 16;
+pub const CU_SHORT_DIGITS: usize = 4;
+/// The code leaf's limb 0 is sent as 28 bytes (< P⁷: column 7 = 0, App. C.2): (limb, bytes,
+/// values kept).
+pub const CODE_SHORT: (usize, usize, usize) = (0, 28, 7);
 
 /// Trees in leaf-region order, their leaf words, Merkle depth and packed leaf bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

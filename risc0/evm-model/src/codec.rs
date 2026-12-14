@@ -62,17 +62,25 @@ fn canon(words: &[u32], what: &str) -> Result<Vec<u32>, Refusal> {
         .collect()
 }
 
-/// Pack canonical values with limb `short.0` sent as its low `short.1` bytes (its high bytes
-/// must be zero).
-fn pack_short(vals: &[u32], short: Option<(usize, usize)>) -> Result<Vec<u8>, Refusal> {
+/// Pack canonical values with limb `short.0` sent as its low `short.1` bytes, bound P^`short.2`
+/// (as [unpack] reads it): the limb's values past its first `short.2` must be zero (App. C.2:
+/// `coeff_u[23]`, the code leaf's column 7), so the limb is below P^4 (16 B) or P^7 (28 B).
+fn pack_short(vals: &[u32], short: Option<(usize, usize, usize)>) -> Result<Vec<u8>, Refusal> {
     let b = pack(vals);
-    let Some((limb, keep)) = short else {
+    let Some((limb, keep, digits)) = short else {
         return Ok(b);
     };
-    let s = 31 * limb;
-    if b[s..s + 31 - keep].iter().any(|x| *x != 0) {
-        refuse!("limb {limb} does not fit {keep} B (zero column not zero)");
+    let dropped = &vals[8 * limb + digits..8 * limb + 8];
+    if dropped.iter().any(|v| *v != 0) {
+        refuse!(
+            "limb {limb}: values {}..{} not zero (zero column not zero)",
+            8 * limb + digits,
+            8 * limb + 8
+        );
     }
+    // Below P^digits, the limb fits its bytes.
+    let s = 31 * limb;
+    assert!(b[s..s + 31 - keep].iter().all(|x| *x == 0));
     Ok([&b[..s], &b[s + 31 - keep..]].concat())
 }
 
@@ -109,7 +117,7 @@ pub fn encode_fixed(s: &Seal, table: &CodeTable, force: &Force) -> Result<Vec<u8
     }
     b.extend(pack_short(
         &canon(&s.coeff_u, "coeff_u")?,
-        Some((CU_SHORT_LIMB, CU_SHORT_BYTES)),
+        Some((CU_SHORT_LIMB, CU_SHORT_BYTES, CU_SHORT_DIGITS)),
     )?);
     canon(&s.nonce_b, "nonce B")?;
     for w in s.nonce_b {
@@ -132,7 +140,7 @@ pub fn encode_fixed(s: &Seal, table: &CodeTable, force: &Force) -> Result<Vec<u8
 /// A leaf in pack form (code limb 0 as 28 bytes).
 pub fn encode_leaf(t: Tree, leaf: &[u32]) -> Result<Vec<u8>, Refusal> {
     let vals = canon(leaf, &format!("{} leaf", t.name()))?;
-    pack_short(&vals, (t == Tree::Code).then_some((0, 28)))
+    pack_short(&vals, (t == Tree::Code).then_some(CODE_SHORT))
 }
 
 /// One chunk's data for the masked queries `qs` (any order; slot order is ascending).
@@ -335,7 +343,7 @@ pub fn decode_session(fixed: &[u8], chunks: &[(u64, Vec<u8>)], table: &CodeTable
         coeff_u: unpack(
             &fixed[O_CU..O_NB],
             4 * NCOEFF_U,
-            Some((CU_SHORT_LIMB, CU_SHORT_BYTES, 4)),
+            Some((CU_SHORT_LIMB, CU_SHORT_BYTES, CU_SHORT_DIGITS)),
         )?,
         nonce_b: [rd32(fixed, O_NB)?, rd32(fixed, O_NB + 4)?],
         fri_tops,
@@ -354,7 +362,7 @@ pub fn decode_session(fixed: &[u8], chunks: &[(u64, Vec<u8>)], table: &CodeTable
             for t in TREES {
                 let nb = t.leaf_bytes();
                 ensure!(o + nb <= data.len(), "short leaf region");
-                let short = (t == Tree::Code).then_some((0, 28, 7));
+                let short = (t == Tree::Code).then_some(CODE_SHORT);
                 opens.push(Opening {
                     leaf: unpack(&data[o..o + nb], t.leaf_words(), short)?,
                     path: Vec::new(),
@@ -566,4 +574,46 @@ pub fn regrind(fixed: &mut [u8], sites: &[usize], opts: Opts) -> Result<Vec<(usi
         out.push((site, n));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A short limb goes out only when its dropped values are zero, the bound the watcher's
+    /// decode reads it with: a limb that fits the bytes but is not below P^4 (P^7) is refused.
+    #[test]
+    fn short_limbs_need_their_dropped_values_zero() {
+        let cu = Some((CU_SHORT_LIMB, CU_SHORT_BYTES, CU_SHORT_DIGITS));
+        let mut vals = vec![0u32; 4 * NCOEFF_U];
+        vals[8 * CU_SHORT_LIMB] = P - 1;
+        vals[8 * CU_SHORT_LIMB + 3] = P - 1;
+        let b = pack_short(&vals, cu).unwrap();
+        assert_eq!(
+            b.len(),
+            31 * (vals.len() / 8) - (31 - CU_SHORT_BYTES) + 4 * (vals.len() % 8)
+        );
+        // P^4 < 2^128: 16 bytes hold it, but it is not below P^4.
+        vals[8 * CU_SHORT_LIMB + 4] = 1;
+        assert!(Limb::p_pow(4).to_be(31)[..31 - CU_SHORT_BYTES]
+            .iter()
+            .all(|x| *x == 0));
+        let e = pack_short(&vals, cu).unwrap_err();
+        assert!(e.0.contains("zero column not zero"), "{e}");
+        vals[8 * CU_SHORT_LIMB + 4] = 0;
+        vals[8 * CU_SHORT_LIMB + 7] = 1;
+        assert!(pack_short(&vals, cu).is_err());
+
+        let mut leaf = vec![0u32; Tree::Code.leaf_words()];
+        leaf[6] = P - 1;
+        assert_eq!(
+            pack_short(&leaf, Some(CODE_SHORT)).unwrap().len(),
+            Tree::Code.leaf_bytes()
+        );
+        // P^7 < 2^224: 28 bytes hold it.
+        leaf[7] = 1;
+        assert!(Limb::p_pow(7).to_be(31)[..3].iter().all(|x| *x == 0));
+        let e = pack_short(&leaf, Some(CODE_SHORT)).unwrap_err();
+        assert!(e.0.contains("zero column not zero"), "{e}");
+    }
 }
