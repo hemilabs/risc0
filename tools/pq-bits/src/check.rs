@@ -65,7 +65,7 @@ pub const CONFIRMED: Confirmed = Confirmed {
     risc0: "3.1.0",
     circuits: "4.1.0",
     root_sources_sha256: "20ffe9ac45a3976594986c480c455b16d5066cdd1699c2a64a154a05d620ad0c",
-    verifier_sources_sha256: "a976ee57c1367e710c3adebcf55b8ec06f7672bc4fb81e907a842c140eed0f80",
+    verifier_sources_sha256: "0f2662dae9c588722d2136aaeda55b0432e9358cab6377bb20b3f412244aec22",
     assumption_roots: &["ALLOWED_CONTROL_ROOT", "KECCAK_CONTROL_ROOT"],
 };
 

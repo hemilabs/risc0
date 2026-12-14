@@ -18,8 +18,8 @@
 //! were given (a verifier: from its context, never from the receipt), and seed the transcript
 //! with that info string. The transcript absorbs only the info string, so each one names exactly
 //! one parameter set and one kind of hash suite: [StarkParams::check] (by the suite's name) and
-//! [StarkParams::check_suite] (also by its RNG) refuse any other value (the verifier, the prover
-//! and the recursion prover call the latter).
+//! [StarkParams::check_suite] (also by what its hash and RNG compute) refuse any other value (the
+//! verifier, the prover and the recursion prover call the latter).
 
 use alloc::vec::Vec;
 use core::fmt;
@@ -29,7 +29,8 @@ use risc0_core::field::Field;
 use crate::{
     adapter::{ProtocolInfo, K1_PROOF_SYSTEM_INFO, PROOF_SYSTEM_INFO},
     core::{
-        hash::{keccak::KECCAK_SUITE_NAME, HashSuite},
+        digest::Digest,
+        hash::{hash_suite_from_name, keccak::KECCAK_SUITE_NAME, HashSuite},
         log2_ceil,
     },
     FRI_FOLD, FRI_MIN_DEGREE, INV_RATE, MAX_CYCLES_PO2, QUERIES, QUOTIENT_SPLIT,
@@ -47,6 +48,25 @@ pub enum ParamsError {
     /// A hash suite the parameters do not pair with: `RISC0_STARK:k1__` takes the
     /// `"keccak-256"` suite only, and no other generation takes it.
     SuiteMismatch,
+}
+
+/// Whether `suite` computes what the standard suite of its name computes (true for a name
+/// [hash_suite_from_name] does not know): `hash_pair` of two fixed digests, and the RNG's
+/// `random_bits(31)` and `pow_state` after mixing one. Every value compared is field-free.
+fn answers_as_named<F: Field>(suite: &HashSuite<F>) -> bool {
+    let Some(named) = hash_suite_from_name(&suite.name) else {
+        return true;
+    };
+    let a = Digest::new([1, 2, 3, 4, 5, 6, 7, 8]);
+    let b = Digest::new([9, 10, 11, 12, 13, 14, 15, 16]);
+    if *suite.hashfn.hash_pair(&a, &b) != *named.hashfn.hash_pair(&a, &b) {
+        return false;
+    }
+    let mut rng = suite.rng.new_rng();
+    rng.mix(&a);
+    let mut want = named.rng.new_rng();
+    want.mix(&a);
+    (rng.random_bits(31), rng.pow_state()) == (want.random_bits(31), want.pow_state())
 }
 
 impl fmt::Display for ParamsError {
@@ -142,15 +162,24 @@ impl StarkParams {
         Ok(())
     }
 
-    /// [Self::check] of `suite` by what it runs as well as by its name: the suite's transcript
-    /// RNG must have a proof-of-work state ([crate::core::hash::Rng::pow_state]) exactly when
-    /// these are k1's, the only generation with proof-of-work sites (only `"keccak-256"`'s RNG
-    /// has one). A Keccak suite under another name, or another suite named `"keccak-256"`, is a
-    /// [ParamsError::SuiteMismatch]. The verifier, the prover and the recursion prover call it.
+    /// [Self::check] of `suite` by what it computes as well as by its name: the suite's
+    /// transcript RNG must have a proof-of-work state ([crate::core::hash::Rng::pow_state])
+    /// exactly when these are k1's, the only generation with proof-of-work sites (only
+    /// `"keccak-256"`'s RNG has one), and a suite named as one of the standard suites
+    /// ([hash_suite_from_name]: every name k1 takes, and v1's usual ones) must give that suite's
+    /// known answers: its Merkle hash of two fixed digests, and its RNG's 31 bits and PoW state
+    /// after mixing a fixed digest (two hashes and two transcript steps). A Keccak suite under
+    /// another name, another suite named `"keccak-256"`, or a suite whose hash or RNG is not its
+    /// name's (an RNG with a made-up PoW state among them) is a [ParamsError::SuiteMismatch]. A
+    /// suite with another name is checked by its RNG kind only (v1 only). The verifier, the
+    /// prover and the recursion prover call it.
     pub fn check_suite<F: Field>(&self, suite: &HashSuite<F>) -> Result<(), ParamsError> {
         self.check(&suite.name)?;
         let has_pow_state = suite.rng.new_rng().pow_state().is_some();
         if has_pow_state != (self.info == K1_PROOF_SYSTEM_INFO) {
+            return Err(ParamsError::SuiteMismatch);
+        }
+        if !answers_as_named(suite) {
             return Err(ParamsError::SuiteMismatch);
         }
         Ok(())
@@ -338,6 +367,120 @@ mod tests {
             StarkParams::V1.check_suite(&KeccakHashSuite::new_suite()),
             Err(ParamsError::SuiteMismatch)
         );
+    }
+
+    /// A suite's hash and RNG must be its name's: round 3's suites that passed the RNG-kind
+    /// pairing (a `"keccak-256"` label over Poseidon2's or SHA-256's Merkle hash; over another
+    /// RNG that reports a constant PoW state, with which one nonce passes every site; a
+    /// `"poseidon2"` label over Keccak's Merkle hash) are refused, and every standard suite
+    /// still pairs with its parameters.
+    #[test]
+    fn check_suite_pins_the_hash_and_rng_by_known_answers() {
+        use alloc::{boxed::Box, sync::Arc};
+
+        use risc0_core::field::baby_bear::{BabyBear, BabyBearElem, BabyBearExtElem};
+
+        use crate::core::hash::{
+            blake2b::Blake2bCpuHashSuite, keccak::KeccakHashSuite, poseidon2::Poseidon2HashSuite,
+            sha::Sha256HashSuite, Rng, RngFactory,
+        };
+
+        struct ConstPow(Box<dyn Rng<BabyBear> + Send>);
+        impl Rng<BabyBear> for ConstPow {
+            fn mix(&mut self, val: &Digest) {
+                self.0.mix(val)
+            }
+            fn random_bits(&mut self, bits: usize) -> u32 {
+                self.0.random_bits(bits)
+            }
+            fn random_elem(&mut self) -> BabyBearElem {
+                self.0.random_elem()
+            }
+            fn random_ext_elem(&mut self) -> BabyBearExtElem {
+                self.0.random_ext_elem()
+            }
+            fn pow_state(&self) -> Option<[u8; 32]> {
+                Some([0; 32])
+            }
+        }
+        struct ConstPowFactory(Arc<dyn RngFactory<BabyBear> + Send + Sync>);
+        impl RngFactory<BabyBear> for ConstPowFactory {
+            fn new_rng(&self) -> Box<dyn Rng<BabyBear> + Send> {
+                Box::new(ConstPow(self.0.new_rng()))
+            }
+        }
+        let mixed =
+            |name: &str,
+             hash: &HashSuite<BabyBear>,
+             rng: Arc<dyn RngFactory<BabyBear> + Send + Sync>| HashSuite {
+                name: name.into(),
+                hashfn: hash.hashfn.clone(),
+                rng,
+            };
+
+        let keccak = KeccakHashSuite::new_suite();
+        let poseidon2 = Poseidon2HashSuite::new_suite();
+        let sha = Sha256HashSuite::<BabyBear>::new_suite();
+        let refused = [
+            (
+                StarkParams::K1,
+                mixed(KECCAK_SUITE_NAME, &poseidon2, keccak.rng.clone()),
+            ),
+            (
+                StarkParams::K1,
+                mixed(KECCAK_SUITE_NAME, &sha, keccak.rng.clone()),
+            ),
+            (
+                StarkParams::K1,
+                mixed(
+                    KECCAK_SUITE_NAME,
+                    &keccak,
+                    Arc::new(ConstPowFactory(poseidon2.rng.clone())),
+                ),
+            ),
+            (
+                StarkParams::K1,
+                mixed(
+                    KECCAK_SUITE_NAME,
+                    &keccak,
+                    Arc::new(ConstPowFactory(keccak.rng.clone())),
+                ),
+            ),
+            (
+                StarkParams::V1,
+                mixed("poseidon2", &keccak, poseidon2.rng.clone()),
+            ),
+            (StarkParams::V1, mixed("poseidon2", &sha, sha.rng.clone())),
+            (
+                StarkParams::V1,
+                mixed("sha-256", &poseidon2, sha.rng.clone()),
+            ),
+        ];
+        for (i, (params, suite)) in refused.iter().enumerate() {
+            assert_eq!(
+                params.check_suite(suite),
+                Err(ParamsError::SuiteMismatch),
+                "case {i}"
+            );
+        }
+        assert_eq!(StarkParams::K1.check_suite(&keccak), Ok(()));
+        for suite in [poseidon2, sha, Blake2bCpuHashSuite::new_suite()] {
+            assert_eq!(
+                StarkParams::V1.check_suite(&suite),
+                Ok(()),
+                "{}",
+                suite.name
+            );
+        }
+        #[cfg(feature = "prove")]
+        assert_eq!(
+            StarkParams::V1
+                .check_suite(&crate::core::hash::poseidon_254::Poseidon254HashSuite::new_suite()),
+            Ok(())
+        );
+        // A name no standard suite has is paired by its RNG kind only, as before.
+        let custom = mixed("custom", &keccak, Poseidon2HashSuite::new_suite().rng);
+        assert_eq!(StarkParams::V1.check_suite(&custom), Ok(()));
     }
 
     #[test]
