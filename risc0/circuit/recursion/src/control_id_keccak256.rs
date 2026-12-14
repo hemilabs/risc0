@@ -83,4 +83,21 @@ mod tests {
         println!("KECCAK_IDENTITY_CONTROL_ID = {keccak}");
         assert_eq!(keccak, KECCAK_IDENTITY_CONTROL_ID);
     }
+
+    /// The control root regenerates from the control ID: the depth-8 control group holding only
+    /// it, zero-padded, under `"keccak-256"` (risc0-zkvm's `MerkleGroup::calc_root`).
+    #[test]
+    fn keccak_identity_control_root_regenerates() {
+        let hashfn = KeccakHashSuite::new_suite().hashfn;
+        let mut level = vec![Digest::ZERO; 1 << 8];
+        level[0] = KECCAK_IDENTITY_CONTROL_ID;
+        while level.len() > 1 {
+            level = level
+                .chunks(2)
+                .map(|p| *hashfn.hash_pair(&p[0], &p[1]))
+                .collect();
+        }
+        println!("KECCAK_IDENTITY_CONTROL_ROOT = {}", level[0]);
+        assert_eq!(level[0], KECCAK_IDENTITY_CONTROL_ROOT);
+    }
 }

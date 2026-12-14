@@ -1,0 +1,61 @@
+name: zkminer gates
+
+# The release gates of the `zkminer/*` branches, which zk-miner pins (main.yml runs only for
+# pull requests into main and release-*): test hooks off in every release build, the Keccak
+# identity stage's security figures, and its pinned constants recomputed.
+on:
+  push:
+    branches: ["zkminer/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RISC0_SKIP_BUILD: 1
+  RISC0_SKIP_BUILD_KERNELS: 1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gates:
+    # Pull requests from or into a zkminer branch; every push to one.
+    if: >-
+      github.event_name != 'pull_request' ||
+      startsWith(github.base_ref, 'zkminer/') ||
+      startsWith(github.head_ref, 'zkminer/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      # SHA-pinned: the repository's Actions policy requires it.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          # The recursion programs (identity.zkr) are LFS objects.
+          lfs: true
+      - uses: ./.github/actions/rustup
+      - name: Test hooks are off in release targets
+        # check-test-hooks-off.sh (static check, and every release selection resolved for all
+        # targets, zk-miner's builds included), and its test against selections and a scratch
+        # workspace that enable a hook.
+        run: bash ./.github/scripts/check-test-hooks-off_test.sh
+      - name: Security figures (pq-bits)
+        run: |
+          cargo test -p pq-bits
+          cargo run -p pq-bits -- check
+      - name: Keccak identity stage constants
+        # KECCAK_IDENTITY_CONTROL_ID recomputed from identity.zkr and the control root from it
+        # (risc0-circuit-recursion); risc0-evm-model's pinned k1 constants (PoW bits, queries,
+        # arities, LDE size, final degree, po2, control ID, inner root) against StarkParams::K1
+        # and the Rust constants, with its unit tests.
+        run: |
+          cargo test -p risc0-circuit-recursion --lib control_id_keccak256 -- --nocapture
+          cargo test -p risc0-evm-model
