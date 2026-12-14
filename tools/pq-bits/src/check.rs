@@ -23,7 +23,9 @@
 //! * a figure changed at 0.1 bit, or the k1 stage binds an end-to-end figure;
 //! * the port no longer reproduces the vendor's own test values bit for bit;
 //! * the risc0 revision or a source defining the roots changed, or the guest library names an
-//!   unconfirmed root, until the assumption-root list is re-confirmed and [CONFIRMED] updated.
+//!   unconfirmed root, until the assumption-root list is re-confirmed and [CONFIRMED] updated;
+//! * a source of the verifier the figures model changed ([inputs::VERIFIER_SOURCES]), until the
+//!   model is re-checked against it and [CONFIRMED] updated.
 //!
 //! `pq-bits pins` prints the current values in the form of the tables below.
 
@@ -49,6 +51,9 @@ pub struct Confirmed {
     pub circuits: &'static str,
     /// [inputs::root_sources_sha256].
     pub root_sources_sha256: &'static str,
+    /// [inputs::verifier_sources_sha256]: the verifier the figures' protocol model was last
+    /// checked against.
+    pub verifier_sources_sha256: &'static str,
     /// The `*_CONTROL_ROOT` constants the guest library names.
     pub assumption_roots: &'static [&'static str],
 }
@@ -58,6 +63,7 @@ pub const CONFIRMED: Confirmed = Confirmed {
     risc0: "3.1.0",
     circuits: "4.1.0",
     root_sources_sha256: "c6a12af31de91d51ada61c042d89ffea4757a98fb7abb5aafedcb9efd630af49",
+    verifier_sources_sha256: "ec0fd4fb5016e647181b3e611dd2e0b5d618c3b27ccfc7595955cc2065eb75ae",
     assumption_roots: &["ALLOWED_CONTROL_ROOT", "KECCAK_CONTROL_ROOT"],
 };
 
@@ -491,6 +497,8 @@ pub struct Revision {
     pub versions: (String, String),
     /// [inputs::root_sources_sha256].
     pub root_sources_sha256: String,
+    /// [inputs::verifier_sources_sha256].
+    pub verifier_sources_sha256: String,
     /// The roots [inputs::assumption_roots] lists.
     pub listed: Vec<String>,
     /// The roots the guest library names.
@@ -513,6 +521,14 @@ pub fn revision_failures(confirmed: &Confirmed, current: &Revision) -> Vec<Strin
             "a source defining the roots changed (sha256 {}): re-confirm the assumption-root \
              list, then update CONFIRMED",
             current.root_sources_sha256
+        ));
+    }
+    if current.verifier_sources_sha256 != confirmed.verifier_sources_sha256 {
+        fails.push(format!(
+            "a source of the verifier the figures model changed (sha256 {}): re-check the \
+             protocol model against it (the proof-of-work sites and bits, the queries, the FRI \
+             arities and folds, the DEEP and batching draws), then update CONFIRMED",
+            current.verifier_sources_sha256
         ));
     }
     if current.listed != confirmed.assumption_roots {
@@ -589,6 +605,7 @@ pub fn run() -> Vec<String> {
             let current = Revision {
                 versions,
                 root_sources_sha256: inputs::root_sources_sha256(),
+                verifier_sources_sha256: inputs::verifier_sources_sha256(),
                 listed: inputs::assumption_roots()
                     .iter()
                     .map(|r| r.name.to_string())
@@ -618,8 +635,9 @@ pub fn pins() -> Result<String, InputError> {
     s += "];\n\n";
     let (risc0, circuits) = inputs::release_versions()?;
     s += &format!(
-        "risc0 {risc0}, circuits {circuits}, root sources sha256 {}\n",
-        inputs::root_sources_sha256()
+        "risc0 {risc0}, circuits {circuits}, root sources sha256 {}, verifier sources sha256 {}\n",
+        inputs::root_sources_sha256(),
+        inputs::verifier_sources_sha256()
     );
     let n = summary.label_numbers();
     s += &format!("label numbers (floors): {n:?}\n");
@@ -832,7 +850,8 @@ mod tests {
         assert!(label_failures(&under, &s)[0].starts_with("label changed: toy"));
     }
 
-    /// A new risc0 version, an edited root source or a new guest root holds the gate shut.
+    /// A new risc0 version, an edited root or verifier source or a new guest root holds the
+    /// gate shut.
     #[test]
     fn revision_gate() {
         let roots = || {
@@ -845,6 +864,7 @@ mod tests {
         let current = || Revision {
             versions: (CONFIRMED.risc0.into(), CONFIRMED.circuits.into()),
             root_sources_sha256: CONFIRMED.root_sources_sha256.into(),
+            verifier_sources_sha256: CONFIRMED.verifier_sources_sha256.into(),
             listed: roots(),
             guest_named: roots(),
         };
@@ -859,6 +879,12 @@ mod tests {
             ..current()
         };
         assert!(revision_failures(&CONFIRMED, &edited)[0].starts_with("a source defining"));
+        let verifier = Revision {
+            verifier_sources_sha256: "00".into(),
+            ..current()
+        };
+        assert!(revision_failures(&CONFIRMED, &verifier)[0]
+            .starts_with("a source of the verifier the figures model changed"));
         let mut named = roots();
         named.push("SHA_CONTROL_ROOT".into());
         let new_root = Revision {

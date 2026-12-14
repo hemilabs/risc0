@@ -488,11 +488,51 @@ pub const ROOT_SOURCES: [(&str, &[u8]); 9] = [
     ),
 ];
 
+/// The verifier sources the figures model, relative to the repository root: risc0-zkp's STARK
+/// verifier (the transcript, the proofs of work at their sites, the FRI folds and queries, the
+/// Merkle checks), the protocol parameters and their pairing with suites, and the Keccak suite
+/// (its transcript and PoW hash). A change to any of them may change what the figures describe.
+pub const VERIFIER_SOURCES: [(&str, &[u8]); 6] = [
+    (
+        "risc0/zkp/src/verify/mod.rs",
+        include_bytes!("../../../risc0/zkp/src/verify/mod.rs"),
+    ),
+    (
+        "risc0/zkp/src/verify/fri.rs",
+        include_bytes!("../../../risc0/zkp/src/verify/fri.rs"),
+    ),
+    (
+        "risc0/zkp/src/verify/read_iop.rs",
+        include_bytes!("../../../risc0/zkp/src/verify/read_iop.rs"),
+    ),
+    (
+        "risc0/zkp/src/verify/merkle.rs",
+        include_bytes!("../../../risc0/zkp/src/verify/merkle.rs"),
+    ),
+    (
+        "risc0/zkp/src/params.rs",
+        include_bytes!("../../../risc0/zkp/src/params.rs"),
+    ),
+    (
+        "risc0/zkp/src/core/hash/keccak.rs",
+        include_bytes!("../../../risc0/zkp/src/core/hash/keccak.rs"),
+    ),
+];
+
 /// SHA-256 over [ROOT_SOURCES]: for each file, its path, a zero byte, its length (LE u64) and
 /// its bytes. Hex.
 pub fn root_sources_sha256() -> String {
+    sources_sha256(&ROOT_SOURCES)
+}
+
+/// [root_sources_sha256] over [VERIFIER_SOURCES].
+pub fn verifier_sources_sha256() -> String {
+    sources_sha256(&VERIFIER_SOURCES)
+}
+
+fn sources_sha256(sources: &[(&str, &[u8])]) -> String {
     let mut h = Sha256::new();
-    for (path, bytes) in ROOT_SOURCES {
+    for (path, bytes) in sources {
         h.update(path.as_bytes());
         h.update([0u8]);
         h.update((bytes.len() as u64).to_le_bytes());
