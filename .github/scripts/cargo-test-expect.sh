@@ -32,8 +32,9 @@ if [[ $rc != 0 ]]; then
   exit "$rc"
 fi
 
-# Each `Running [unittests ]<path> (<binary>)` line, then that binary's `test result:` line.
-results=$(awk '
+# Each `Running [unittests ]<path> (<binary>)` line, then that binary's `test result:` line. CI
+# sets CARGO_TERM_COLOR=always, so strip ANSI escapes before matching.
+results=$(sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' "$out" | awk '
   /^ *Running / {
     sub(/^ *Running (unittests )?/, "")
     sub(/ \(.*$/, "")
@@ -45,7 +46,7 @@ results=$(awk '
     print cur "\t" passed
     cur = ""
   }
-' "$out")
+')
 
 fail=0
 for spec in "${specs[@]}"; do
