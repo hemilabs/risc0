@@ -27,6 +27,8 @@ mod pinned;
 mod pinned {
     pub(crate) use super::hal::metal::staging::MetalStaged as PinnedTrace;
 }
+#[cfg(test)]
+mod params_tests;
 mod preflight;
 mod program;
 #[cfg(test)]
@@ -857,7 +859,18 @@ where
 
     /// A prover of the protocol `params` (its parameters other than [StarkParams::V1]'s need the
     /// CPU HAL).
+    ///
+    /// # Panics
+    ///
+    /// When `params` fail [StarkParams::check] with the HAL's hash suite.
     pub fn new_with_params(hal: Arc<H>, circuit_hal: Arc<C>, params: StarkParams) -> Self {
+        let suite = &hal.get_hash_suite().name;
+        if let Err(e) = params.check(suite) {
+            panic!(
+                "STARK parameters {} with the {suite} suite: {e}",
+                params.info
+            );
+        }
         Self {
             hal,
             circuit_hal,

@@ -66,7 +66,7 @@ use crate::{
         REGISTER_GROUP_DATA,
     },
     core::{digest::Digest, hash::HashSuite, log2_ceil},
-    params::StarkParams,
+    params::{ParamsError, StarkParams},
     taps::TapSet,
     QUOTIENT_SPLIT,
 };
@@ -208,6 +208,12 @@ impl<'a, F: Field> Verifier<'a, F> {
 
     /// Start a new verification session of the protocol `params`, which the caller takes from
     /// its trusted context (never from the seal).
+    ///
+    /// # Panics
+    ///
+    /// When `params` fail [StarkParams::check] with `suite` (other values than their info
+    /// string's, or a suite they do not pair with); [verify_with_params] returns an error
+    /// instead.
     #[stability::unstable]
     pub fn new_with_params(
         taps: &'a TapSet<'a>,
@@ -216,6 +222,12 @@ impl<'a, F: Field> Verifier<'a, F> {
         params: StarkParams,
     ) -> Self {
         trace_if_enabled!("Starting verify");
+        if let Err(e) = params.check(&suite.name) {
+            panic!(
+                "STARK parameters {} with the {} suite: {e}",
+                params.info, suite.name
+            );
+        }
         Self {
             taps,
             suite,
@@ -582,7 +594,9 @@ impl<'a, F: Field> Verifier<'a, F> {
 /// Verify a seal is valid for the given circuit, and code checking function.
 ///
 /// This version of `verify` has a fixed IOP protocol that's used by
-/// multiple circuits, with the default parameters ([StarkParams::V1]).
+/// multiple circuits, with the default parameters ([StarkParams::V1]) only: it refuses the
+/// `"keccak-256"` suite, whose seals are verified under [StarkParams::K1] with
+/// [verify_with_params].
 // Circuits that don't share this protocol may use [Verifier] directly once it's stabilized.
 pub fn verify<F, C, CheckCode>(
     circuit: &C,
@@ -599,7 +613,9 @@ where
 }
 
 /// [verify] under the protocol parameters `params`, which the caller takes from its trusted
-/// context (never from the seal). The transcript is seeded with `params.info`.
+/// context (never from the seal). The transcript is seeded with `params.info`, so `params`
+/// must be exactly that info string's ([StarkParams::check]): other values are a format error,
+/// and a suite they do not pair with an invalid hash suite.
 pub fn verify_with_params<F, C, CheckCode>(
     params: &StarkParams,
     circuit: &C,
@@ -612,7 +628,20 @@ where
     C: CircuitCoreDef<F>,
     CheckCode: Fn(u32, &Digest) -> Result<(), VerificationError>,
 {
-    if seal.is_empty() || !params.is_supported() {
+    if let Err(e) = params.check(&suite.name) {
+        tracing::error!(
+            "STARK parameters {} with the {} suite: {e}",
+            params.info,
+            suite.name
+        );
+        trace_fail!("params".into());
+        return Err(match e {
+            ParamsError::SuiteMismatch => VerificationError::InvalidHashSuite,
+            _ => VerificationError::ReceiptFormatError,
+        });
+    }
+    if seal.is_empty() {
+        trace_fail!("format".into());
         return Err(VerificationError::ReceiptFormatError);
     }
 
@@ -671,5 +700,86 @@ fn group_tree_name(reg_group_id: usize) -> &'static str {
         REGISTER_GROUP_CODE => "code",
         REGISTER_GROUP_DATA => "data",
         _ => "group",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    use risc0_core::field::baby_bear::BabyBear;
+
+    use super::Verifier;
+    use crate::{
+        core::hash::{keccak::KeccakHashSuite, poseidon2::Poseidon2HashSuite, HashSuite},
+        params::StarkParams,
+        taps::{TapData, TapSet},
+    };
+
+    /// A tap set of the three register groups (the constructor reads only their number).
+    const TAPS: TapSet<'static> = TapSet {
+        taps: &[
+            TapData {
+                offset: 0,
+                back: 0,
+                group: 0,
+                combo: 0,
+                skip: 1,
+            },
+            TapData {
+                offset: 0,
+                back: 0,
+                group: 1,
+                combo: 0,
+                skip: 1,
+            },
+            TapData {
+                offset: 0,
+                back: 0,
+                group: 2,
+                combo: 0,
+                skip: 1,
+            },
+        ],
+        combo_taps: &[0],
+        combo_begin: &[0, 1],
+        group_begin: &[0, 1, 2, 3],
+        combos_count: 1,
+        reg_count: 3,
+        tot_combo_backs: 1,
+        group_names: &["accum", "code", "data"],
+    };
+
+    /// The constructor takes only parameters that pass [StarkParams::check] with the suite
+    /// (`verify_with_params` returns an error for the others): k1's label with other values, a
+    /// PoW width the verifier cannot check, and each generation with the other's suite panic.
+    #[test]
+    fn new_with_params_checks_the_params() {
+        let seal = [0u32; 8];
+        let new = |p: StarkParams, suite: HashSuite<BabyBear>| {
+            catch_unwind(AssertUnwindSafe(|| {
+                Verifier::new_with_params(&TAPS, &suite, &seal, p);
+            }))
+            .is_ok()
+        };
+        let keccak = KeccakHashSuite::new_suite;
+        let poseidon2 = Poseidon2HashSuite::new_suite;
+        assert!(new(StarkParams::K1, keccak()));
+        assert!(new(StarkParams::V1, poseidon2()));
+        let mut weak = StarkParams::K1;
+        weak.queries = 1;
+        weak.query_pow_bits = 0;
+        assert!(!new(weak, keccak()));
+        let mut pow65 = StarkParams::K1;
+        pow65.query_pow_bits = 65;
+        assert!(!new(pow65, keccak()));
+        assert!(!new(StarkParams::V1, keccak()));
+        assert!(!new(StarkParams::K1, poseidon2()));
+        // The default protocol's constructor too.
+        let suite = keccak();
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            Verifier::new(&TAPS, &suite, &seal);
+        }))
+        .is_err());
     }
 }

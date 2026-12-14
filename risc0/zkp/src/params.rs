@@ -16,15 +16,42 @@
 //!
 //! A prover and a verifier take every parameter from the [StarkParams] of the protocol info they
 //! were given (a verifier: from its context, never from the receipt), and seed the transcript
-//! with that info string.
+//! with that info string. The transcript absorbs only the info string, so each one names exactly
+//! one parameter set and one kind of hash suite: [StarkParams::check] refuses any other value
+//! (the verifier, the prover and the recursion prover call it).
 
 use alloc::vec::Vec;
+use core::fmt;
 
 use crate::{
     adapter::{ProtocolInfo, K1_PROOF_SYSTEM_INFO, PROOF_SYSTEM_INFO},
-    core::log2_ceil,
+    core::{hash::keccak::KECCAK_SUITE_NAME, log2_ceil},
     FRI_FOLD, FRI_MIN_DEGREE, INV_RATE, MAX_CYCLES_PO2, QUERIES, QUOTIENT_SPLIT,
 };
+
+/// Why [StarkParams::check] refuses a parameter set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ParamsError {
+    /// Not the parameters [StarkParams::for_info] gives for their info string: an unknown info
+    /// string, or a known one with a field changed.
+    NotCanonical,
+    /// Outside what the prover and verifier implement ([StarkParams::is_supported]).
+    Unsupported,
+    /// A hash suite the parameters do not pair with: `RISC0_STARK:k1__` takes the
+    /// `"keccak-256"` suite only, and no other generation takes it.
+    SuiteMismatch,
+}
+
+impl fmt::Display for ParamsError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotCanonical => "not the parameters of their info string",
+            Self::Unsupported => "parameters outside what the prover and verifier implement",
+            Self::SuiteMismatch => "a hash suite these parameters do not pair with",
+        })
+    }
+}
 
 /// The protocol parameters of one proof-system generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +109,23 @@ impl StarkParams {
     /// The parameters of `info`, if it names a known generation.
     pub fn for_info(info: &ProtocolInfo) -> Option<&'static Self> {
         [&Self::V1, &Self::K1].into_iter().find(|p| p.info == *info)
+    }
+
+    /// Whether a proof under these parameters may use the hash suite named `suite_name`: they
+    /// are exactly [Self::for_info]'s for their info string, [Self::is_supported], and their
+    /// generation pairs with the suite (`RISC0_STARK:k1__` with `"keccak-256"`, every other
+    /// generation with any other suite).
+    pub fn check(&self, suite_name: &str) -> Result<(), ParamsError> {
+        if Self::for_info(&self.info) != Some(self) {
+            return Err(ParamsError::NotCanonical);
+        }
+        if !self.is_supported() {
+            return Err(ParamsError::Unsupported);
+        }
+        if (self.info == K1_PROOF_SYSTEM_INFO) != (suite_name == KECCAK_SUITE_NAME) {
+            return Err(ParamsError::SuiteMismatch);
+        }
+        Ok(())
     }
 
     /// The FRI arity of round `round`.
@@ -176,6 +220,58 @@ mod tests {
                 assert!((1usize << po2).is_multiple_of(degree));
             }
         }
+    }
+
+    /// Only the pinned parameter sets pass, each with its own kind of suite: a changed field
+    /// under a known info string, an unknown info string, v1 with `"keccak-256"` and k1 with
+    /// any other suite are refused.
+    #[test]
+    fn check_binds_values_info_and_suite() {
+        for suite in ["poseidon2", "sha-256", "blake2b", "poseidon_254"] {
+            assert_eq!(StarkParams::V1.check(suite), Ok(()));
+            assert_eq!(
+                StarkParams::K1.check(suite),
+                Err(ParamsError::SuiteMismatch)
+            );
+        }
+        assert_eq!(StarkParams::K1.check(KECCAK_SUITE_NAME), Ok(()));
+        assert_eq!(
+            StarkParams::V1.check(KECCAK_SUITE_NAME),
+            Err(ParamsError::SuiteMismatch)
+        );
+        let mut weak = StarkParams::K1;
+        weak.queries = 1;
+        weak.query_pow_bits = 0;
+        weak.site_a_pow_bits = 0;
+        weak.site_b_pow_bits = 0;
+        weak.lde_inv_rate = 4;
+        assert!(weak.is_supported());
+        assert_eq!(
+            weak.check(KECCAK_SUITE_NAME),
+            Err(ParamsError::NotCanonical)
+        );
+        let mut one = StarkParams::K1;
+        one.query_pow_bits = 31;
+        assert_eq!(one.check(KECCAK_SUITE_NAME), Err(ParamsError::NotCanonical));
+        let mut v1_k1 = StarkParams::V1;
+        v1_k1.info = K1_PROOF_SYSTEM_INFO;
+        assert_eq!(
+            v1_k1.check(KECCAK_SUITE_NAME),
+            Err(ParamsError::NotCanonical)
+        );
+        let mut unknown = StarkParams::K1;
+        unknown.info = ProtocolInfo(*b"RISC0_STARK:k2__");
+        assert_eq!(
+            unknown.check(KECCAK_SUITE_NAME),
+            Err(ParamsError::NotCanonical)
+        );
+        let mut huge = StarkParams::K1;
+        huge.query_pow_bits = 65;
+        assert!(!huge.is_supported());
+        assert_eq!(
+            huge.check(KECCAK_SUITE_NAME),
+            Err(ParamsError::NotCanonical)
+        );
     }
 
     #[test]

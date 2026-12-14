@@ -146,11 +146,18 @@ impl<'a, H: Hal> Prover<'a, H> {
     /// Creates a new prover of the protocol `params`. The caller seeds the transcript with
     /// `params.info`. Parameters other than [StarkParams::V1]'s are implemented on the CPU HAL
     /// only (GPU HALs fold by 16 and evaluate at rate 1/4).
+    ///
+    /// # Panics
+    ///
+    /// When `params` fail [StarkParams::check] with the HAL's hash suite.
     pub fn new_with_params(hal: &'a H, taps: &'a TapSet, params: StarkParams) -> Self {
-        assert!(
-            params.is_supported(),
-            "unsupported STARK parameters {params:?}"
-        );
+        let suite = &hal.get_hash_suite().name;
+        if let Err(e) = params.check(suite) {
+            panic!(
+                "STARK parameters {} with the {suite} suite: {e}",
+                params.info
+            );
+        }
         Self {
             hal,
             taps,
