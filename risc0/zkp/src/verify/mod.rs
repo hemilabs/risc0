@@ -211,7 +211,7 @@ impl<'a, F: Field> Verifier<'a, F> {
     ///
     /// # Panics
     ///
-    /// When `params` fail [StarkParams::check] with `suite` (other values than their info
+    /// When `params` fail [StarkParams::check_suite] with `suite` (other values than their info
     /// string's, or a suite they do not pair with); [verify_with_params] returns an error
     /// instead.
     #[stability::unstable]
@@ -222,7 +222,7 @@ impl<'a, F: Field> Verifier<'a, F> {
         params: StarkParams,
     ) -> Self {
         trace_if_enabled!("Starting verify");
-        if let Err(e) = params.check(&suite.name) {
+        if let Err(e) = params.check_suite(suite) {
             panic!(
                 "STARK parameters {} with the {} suite: {e}",
                 params.info, suite.name
@@ -614,8 +614,16 @@ where
 
 /// [verify] under the protocol parameters `params`, which the caller takes from its trusted
 /// context (never from the seal). The transcript is seeded with `params.info`, so `params`
-/// must be exactly that info string's ([StarkParams::check]): other values are a format error,
-/// and a suite they do not pair with an invalid hash suite.
+/// must be exactly that info string's ([StarkParams::check_suite]): other values are a format
+/// error, and a suite they do not pair with (by name or by its RNG) an invalid hash suite.
+///
+/// `check_code(po2, code_root)` is the caller's check of the seal's po2 and code root; the
+/// verifier bounds the po2 only by [StarkParams::max_po2]. Under [StarkParams::K1] it must pin
+/// the Keccak identity stage's control ID, its po2 (17) and the control inclusion proof's shape
+/// and root, as risc0-zkvm's `check_keccak_identity_code` does (`check_keccak_identity_seal_code`
+/// for a seal alone, which a watcher can pass here as is); a check of the control ID alone lets
+/// a seal of the stage's code root at another po2 through to the query proof of work. The
+/// statement (the seal's output) is the caller's to check after this returns.
 pub fn verify_with_params<F, C, CheckCode>(
     params: &StarkParams,
     circuit: &C,
@@ -628,7 +636,7 @@ where
     C: CircuitCoreDef<F>,
     CheckCode: Fn(u32, &Digest) -> Result<(), VerificationError>,
 {
-    if let Err(e) = params.check(&suite.name) {
+    if let Err(e) = params.check_suite(suite) {
         tracing::error!(
             "STARK parameters {} with the {} suite: {e}",
             params.info,
@@ -780,11 +788,49 @@ mod tests {
         assert!(!new(pow65, keccak()));
         assert!(!new(StarkParams::V1, keccak()));
         assert!(!new(StarkParams::K1, poseidon2()));
+        // A suite pairs by its RNG as well as by its name.
+        let mut keccak_as_poseidon2 = keccak();
+        keccak_as_poseidon2.name = "poseidon2".into();
+        assert!(!new(StarkParams::V1, keccak_as_poseidon2));
+        let mut poseidon2_as_keccak = poseidon2();
+        poseidon2_as_keccak.name = "keccak-256".into();
+        assert!(!new(StarkParams::K1, poseidon2_as_keccak));
         // The default protocol's constructor too.
         let suite = keccak();
         assert!(catch_unwind(AssertUnwindSafe(|| {
             Verifier::new(&TAPS, &suite, &seal);
         }))
         .is_err());
+    }
+
+    /// A proof-of-work width above 64 bits, which only a caller can choose, is a format error
+    /// at the `params` site, not a panic.
+    #[test]
+    fn verify_pow_refuses_widths_above_64_bits() {
+        use crate::verify::{ReadIOP, VerificationError};
+
+        let suite = KeccakHashSuite::new_suite();
+        let seal = [0u32; 4];
+        for bits in [65, 96, u32::MAX] {
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                #[cfg(feature = "trace")]
+                let (res, t) = crate::verify::trace::with_trace(|| {
+                    ReadIOP::<BabyBear>::new(&seal, suite.rng.as_ref()).verify_pow(bits, "A")
+                });
+                #[cfg(not(feature = "trace"))]
+                let res = ReadIOP::<BabyBear>::new(&seal, suite.rng.as_ref()).verify_pow(bits, "A");
+                #[cfg(feature = "trace")]
+                assert_eq!(t.site.as_deref(), Some("params"));
+                res
+            }))
+            .expect("no panic");
+            assert_eq!(res, Err(VerificationError::ReceiptFormatError), "{bits}");
+        }
+        // 64 bits reads the nonce and checks it.
+        let res = ReadIOP::<BabyBear>::new(&seal, suite.rng.as_ref()).verify_pow(64, "A");
+        assert_eq!(
+            res,
+            Err(VerificationError::InvalidProofOfWork { site: "A" })
+        );
     }
 }

@@ -31,12 +31,17 @@ use risc0_circuit_recursion::{
     },
     CircuitImpl, CIRCUIT,
 };
-use risc0_core::field::baby_bear::BabyBearElem;
+use risc0_core::field::baby_bear::{BabyBear, BabyBearElem};
 use risc0_zkp::{
     adapter::{CircuitInfo, ProtocolInfo, K1_PROOF_SYSTEM_INFO, PROOF_SYSTEM_INFO},
     core::{
         digest::Digest,
-        hash::{hash_suite_from_name, keccak::KECCAK_SUITE_NAME, sha::Sha256},
+        hash::{
+            hash_suite_from_name,
+            keccak::{KeccakHashSuite, KECCAK_SUITE_NAME},
+            sha::Sha256,
+            HashFn,
+        },
     },
     params::StarkParams,
     verify::VerificationError,
@@ -173,24 +178,15 @@ impl<Claim> SuccinctReceipt<Claim> {
             }
 
             // The k1 protocol proves one program at one po2, as the on-chain verifier pins
-            // both: the Keccak identity stage's control ID at its po2, included as leaf 0 of
-            // the depth-8 control group (the single-leaf group of the control root).
+            // both.
             if keccak_identity {
-                let proof = &self.control_inclusion_proof;
-                if control_id != KECCAK_IDENTITY_CONTROL_ID
-                    || po2 as usize != KECCAK_IDENTITY_PO2
-                    || proof.index != 0
-                    || proof.digests.len() != ALLOWED_CODE_MERKLE_DEPTH
-                {
-                    tracing::debug!(
-                        "k1 receipt with control ID {control_id} at po2 {po2} (inclusion index \
-                         {}, {} siblings); the Keccak identity stage is {KECCAK_IDENTITY_CONTROL_ID} \
-                         at po2 {KECCAK_IDENTITY_PO2}, index 0, {ALLOWED_CODE_MERKLE_DEPTH} siblings",
-                        proof.index,
-                        proof.digests.len(),
-                    );
-                    return Err(VerificationError::ControlVerificationError { control_id });
-                }
+                return check_keccak_identity_code(
+                    po2,
+                    &control_id,
+                    &self.control_inclusion_proof,
+                    &params.control_root,
+                    suite.hashfn.as_ref(),
+                );
             }
 
             self.control_inclusion_proof
@@ -321,6 +317,72 @@ impl<Claim> SuccinctReceipt<Claim> {
             control_inclusion_proof: self.control_inclusion_proof,
         }
     }
+}
+
+/// The code check of a Keccak identity stage seal ([StarkParams::K1]): the `check_code` that
+/// [SuccinctReceipt::verify_integrity_with_context] gives `risc0_zkp::verify::verify_with_params`
+/// under k1 (after it compares `code_root` with the receipt's control ID). The k1 protocol
+/// proves one program at one po2, as the on-chain verifier pins both: `code_root` must be the
+/// stage's control ID ([KECCAK_IDENTITY_CONTROL_ID]) at its po2 ([KECCAK_IDENTITY_PO2]),
+/// included as leaf 0 of the depth-8 control group (index 0, `ALLOWED_CODE_MERKLE_DEPTH`
+/// siblings) whose root `control_root` is the stage's ([KECCAK_IDENTITY_CONTROL_ROOT]), under
+/// `hashfn`. Every failure is a [VerificationError::ControlVerificationError].
+pub fn check_keccak_identity_code(
+    po2: u32,
+    code_root: &Digest,
+    control_inclusion_proof: &MerkleProof,
+    control_root: &Digest,
+    hashfn: &dyn HashFn<BabyBear>,
+) -> Result<(), VerificationError> {
+    let control_id = *code_root;
+    let proof = control_inclusion_proof;
+    if control_id != KECCAK_IDENTITY_CONTROL_ID
+        || po2 as usize != KECCAK_IDENTITY_PO2
+        || proof.index != 0
+        || proof.digests.len() != ALLOWED_CODE_MERKLE_DEPTH
+        || *control_root != KECCAK_IDENTITY_CONTROL_ROOT
+    {
+        tracing::debug!(
+            "k1 seal with control ID {control_id} at po2 {po2} (inclusion index {}, {} siblings, \
+             control root {control_root}); the Keccak identity stage is \
+             {KECCAK_IDENTITY_CONTROL_ID} at po2 {KECCAK_IDENTITY_PO2}, index 0, \
+             {ALLOWED_CODE_MERKLE_DEPTH} siblings, control root {KECCAK_IDENTITY_CONTROL_ROOT}",
+            proof.index,
+            proof.digests.len(),
+        );
+        return Err(VerificationError::ControlVerificationError { control_id });
+    }
+    proof
+        .verify(&control_id, control_root, hashfn)
+        .map_err(|_| {
+            tracing::debug!(
+            "failed to verify control inclusion proof for {control_id} against root {control_root}"
+        );
+            VerificationError::ControlVerificationError { control_id }
+        })
+}
+
+/// [check_keccak_identity_code] for a seal alone, with the stage's own inclusion proof and
+/// control root under the `"keccak-256"` hash: exactly the zkVM's code check of a Keccak identity
+/// stage receipt, for a consumer that holds only the seal (a watcher). Pass it as `check_code` to
+/// `risc0_zkp::verify::verify_with_params(&StarkParams::K1, &risc0_circuit_recursion::CIRCUIT,
+/// &KeccakHashSuite::new_suite(), seal, check_keccak_identity_seal_code)`; the statement (the
+/// seal's output: the inner control root and the claim digest) is still the caller's to check.
+pub fn check_keccak_identity_seal_code(
+    po2: u32,
+    code_root: &Digest,
+) -> Result<(), VerificationError> {
+    let hashfn = KeccakHashSuite::new_suite().hashfn;
+    let proof = MerkleGroup::new(alloc::vec![KECCAK_IDENTITY_CONTROL_ID])
+        .expect("one leaf")
+        .get_proof_by_index(0, hashfn.as_ref());
+    check_keccak_identity_code(
+        po2,
+        code_root,
+        &proof,
+        &KECCAK_IDENTITY_CONTROL_ROOT,
+        hashfn.as_ref(),
+    )
 }
 
 /// Names the failing check in the verifier's trace (`risc0_zkp::verify::trace`; feature

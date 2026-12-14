@@ -862,13 +862,13 @@ where
     ///
     /// # Panics
     ///
-    /// When `params` fail [StarkParams::check] with the HAL's hash suite.
+    /// When `params` fail [StarkParams::check_suite] with the HAL's hash suite.
     pub fn new_with_params(hal: Arc<H>, circuit_hal: Arc<C>, params: StarkParams) -> Self {
-        let suite = &hal.get_hash_suite().name;
-        if let Err(e) = params.check(suite) {
+        let suite = hal.get_hash_suite();
+        if let Err(e) = params.check_suite(suite) {
             panic!(
-                "STARK parameters {} with the {suite} suite: {e}",
-                params.info
+                "STARK parameters {} with the {} suite: {e}",
+                params.info, suite.name
             );
         }
         Self {

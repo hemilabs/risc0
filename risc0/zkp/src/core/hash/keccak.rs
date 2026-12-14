@@ -145,9 +145,13 @@ pub fn pow_hash(s: &[u8; 32], n: u64) -> [u8; 32] {
     keccak256(&msg)
 }
 
-/// Whether the first `bits` bits of `h`, read MSB first from its bytes, are zero (`bits` ≤ 64).
+/// Whether the first `bits` bits of `h`, read MSB first from its bytes, are zero. Proofs of work
+/// are at most 64 bits wide ([crate::params::StarkParams::is_supported]): a wider `bits` is never
+/// met.
 pub fn pow_ok(h: &[u8; 32], bits: u32) -> bool {
-    assert!(bits <= 64);
+    if bits > 64 {
+        return false;
+    }
     if bits == 0 {
         return true;
     }

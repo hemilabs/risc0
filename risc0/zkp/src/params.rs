@@ -17,15 +17,21 @@
 //! A prover and a verifier take every parameter from the [StarkParams] of the protocol info they
 //! were given (a verifier: from its context, never from the receipt), and seed the transcript
 //! with that info string. The transcript absorbs only the info string, so each one names exactly
-//! one parameter set and one kind of hash suite: [StarkParams::check] refuses any other value
-//! (the verifier, the prover and the recursion prover call it).
+//! one parameter set and one kind of hash suite: [StarkParams::check] (by the suite's name) and
+//! [StarkParams::check_suite] (also by its RNG) refuse any other value (the verifier, the prover
+//! and the recursion prover call the latter).
 
 use alloc::vec::Vec;
 use core::fmt;
 
+use risc0_core::field::Field;
+
 use crate::{
     adapter::{ProtocolInfo, K1_PROOF_SYSTEM_INFO, PROOF_SYSTEM_INFO},
-    core::{hash::keccak::KECCAK_SUITE_NAME, log2_ceil},
+    core::{
+        hash::{keccak::KECCAK_SUITE_NAME, HashSuite},
+        log2_ceil,
+    },
     FRI_FOLD, FRI_MIN_DEGREE, INV_RATE, MAX_CYCLES_PO2, QUERIES, QUOTIENT_SPLIT,
 };
 
@@ -95,6 +101,13 @@ impl StarkParams {
     /// `RISC0_STARK:k1__`, the Keccak identity stage (`identity.zkr` at po2 17 under
     /// `"keccak-256"`): rate 1/16, 17 queries, a 32-bit query proof of work, 8-bit proofs of
     /// work at sites A and B, FRI arities 16, 16, 8 down to degree 64.
+    ///
+    /// These parameters bound a seal's po2 only by [Self::max_po2] (23): a verifier of k1 seals
+    /// ([crate::verify::verify_with_params]) must give a `check_code` that pins the stage's
+    /// control ID, its po2 (17) and the control inclusion proof (index 0, 8 siblings, the
+    /// stage's control root), as risc0-zkvm's `check_keccak_identity_code` does (and
+    /// `check_keccak_identity_seal_code` for a seal alone). A check of the control ID alone lets
+    /// a seal of the stage's code root at another po2 through to the query proof of work.
     pub const K1: Self = Self {
         info: K1_PROOF_SYSTEM_INFO,
         lde_inv_rate: 16,
@@ -123,6 +136,20 @@ impl StarkParams {
             return Err(ParamsError::Unsupported);
         }
         if (self.info == K1_PROOF_SYSTEM_INFO) != (suite_name == KECCAK_SUITE_NAME) {
+            return Err(ParamsError::SuiteMismatch);
+        }
+        Ok(())
+    }
+
+    /// [Self::check] of `suite` by what it runs as well as by its name: the suite's transcript
+    /// RNG must have a proof-of-work state ([crate::core::hash::Rng::pow_state]) exactly when
+    /// these are k1's, the only generation with proof-of-work sites (only `"keccak-256"`'s RNG
+    /// has one). A Keccak suite under another name, or another suite named `"keccak-256"`, is a
+    /// [ParamsError::SuiteMismatch]. The verifier, the prover and the recursion prover call it.
+    pub fn check_suite<F: Field>(&self, suite: &HashSuite<F>) -> Result<(), ParamsError> {
+        self.check(&suite.name)?;
+        let has_pow_state = suite.rng.new_rng().pow_state().is_some();
+        if has_pow_state != (self.info == K1_PROOF_SYSTEM_INFO) {
             return Err(ParamsError::SuiteMismatch);
         }
         Ok(())
@@ -271,6 +298,44 @@ mod tests {
         assert_eq!(
             huge.check(KECCAK_SUITE_NAME),
             Err(ParamsError::NotCanonical)
+        );
+    }
+
+    /// The suite pairing holds by behaviour as well as by name: a Keccak suite relabelled for v1
+    /// and a Poseidon2 suite labelled `"keccak-256"` are refused.
+    #[test]
+    fn check_suite_pairs_by_the_rng() {
+        use crate::core::hash::{keccak::KeccakHashSuite, poseidon2::Poseidon2HashSuite};
+
+        assert_eq!(
+            StarkParams::K1.check_suite(&KeccakHashSuite::new_suite()),
+            Ok(())
+        );
+        assert_eq!(
+            StarkParams::V1.check_suite(&Poseidon2HashSuite::new_suite()),
+            Ok(())
+        );
+        let mut keccak_as_poseidon2 = KeccakHashSuite::new_suite();
+        keccak_as_poseidon2.name = "poseidon2".into();
+        assert_eq!(StarkParams::V1.check("poseidon2"), Ok(()));
+        assert_eq!(
+            StarkParams::V1.check_suite(&keccak_as_poseidon2),
+            Err(ParamsError::SuiteMismatch)
+        );
+        let mut poseidon2_as_keccak = Poseidon2HashSuite::new_suite();
+        poseidon2_as_keccak.name = KECCAK_SUITE_NAME.into();
+        assert_eq!(
+            StarkParams::K1.check_suite(&poseidon2_as_keccak),
+            Err(ParamsError::SuiteMismatch)
+        );
+        // The name pairing still applies.
+        assert_eq!(
+            StarkParams::K1.check_suite(&Poseidon2HashSuite::new_suite()),
+            Err(ParamsError::SuiteMismatch)
+        );
+        assert_eq!(
+            StarkParams::V1.check_suite(&KeccakHashSuite::new_suite()),
+            Err(ParamsError::SuiteMismatch)
         );
     }
 

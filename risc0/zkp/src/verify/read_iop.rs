@@ -86,8 +86,17 @@ impl<'a, F: Field> ReadIOP<'a, F> {
     /// Check a proof of work of `bits` bits (none if 0) at site `site`: read the nonce words
     /// `[hi, lo]` (each below P), require the first `bits` bits of
     /// `keccak256(0x04 ‖ s ‖ BE64(hi·2³² + lo))` to be zero for the transcript state `s`, then
-    /// mix that hash in. Only suites with a PoW state (`"keccak-256"`) support it.
+    /// mix that hash in. Only suites with a PoW state (`"keccak-256"`) support it. A width
+    /// above 64 bits, which no supported parameter set has, is a format error (trace site
+    /// `params`).
     pub fn verify_pow(&mut self, bits: u32, site: &'static str) -> Result<(), VerificationError> {
+        if bits > 64 {
+            tracing::debug!(
+                "proof of work of {bits} bits at site {site}: at most 64 are supported"
+            );
+            trace_fail!("params".into());
+            return Err(VerificationError::ReceiptFormatError);
+        }
         if bits == 0 {
             return Ok(());
         }

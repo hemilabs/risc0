@@ -54,7 +54,10 @@ pub use self::groth16::{Groth16Receipt, Groth16ReceiptVerifierParameters};
 pub use self::{
     composite::{CompositeReceipt, CompositeReceiptVerifierParameters},
     segment::{SegmentReceipt, SegmentReceiptVerifierParameters},
-    succinct::{SuccinctReceipt, SuccinctReceiptVerifierParameters},
+    succinct::{
+        check_keccak_identity_code, check_keccak_identity_seal_code, SuccinctReceipt,
+        SuccinctReceiptVerifierParameters,
+    },
 };
 
 /// A receipt attesting to the execution of a guest program.

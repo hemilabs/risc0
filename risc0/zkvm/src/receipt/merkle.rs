@@ -111,7 +111,6 @@ impl MerkleGroup {
 
     /// Calculate and return a [MerkleProof] for the given leaf.
     /// Will panic if the given index is out of the range of leaves.
-    #[cfg(feature = "prove")]
     pub fn get_proof_by_index(&self, index: u32, hashfn: &dyn HashFn<BabyBear>) -> MerkleProof {
         let mut digests: Vec<Digest> = Vec::with_capacity(self.depth as usize);
 

@@ -808,6 +808,105 @@ fn test_identity_keccak_refuses_unusable_inner_receipts() {
     );
 }
 
+/// The zkVM's k1 code check as public functions: `check_keccak_identity_seal_code` lets a
+/// seal-only consumer of `verify_with_params(&StarkParams::K1, ..)` apply exactly the receipt's
+/// check. The honest seal verifies with it; a seal of the stage's code root at po2 16, which a
+/// control-ID-only check passes through to the query proof of work, is refused at the code
+/// check; `check_keccak_identity_code` refuses another inclusion index, depth or control root.
+#[test]
+fn test_keccak_identity_code_check_for_seals() {
+    use crate::{check_keccak_identity_code, check_keccak_identity_seal_code};
+
+    let suite = KeccakHashSuite::new_suite();
+    let circuit = &risc0_circuit_recursion::CIRCUIT;
+    let seal_only = |seal: &[u32]| {
+        trace::with_trace(|| {
+            verify_with_params(
+                &StarkParams::K1,
+                circuit,
+                &suite,
+                seal,
+                check_keccak_identity_seal_code,
+            )
+        })
+    };
+    let (res, t) = seal_only(&REPLAYED.seal);
+    res.unwrap();
+    assert_eq!(t.site, None);
+
+    let code = digests_of(&REPLAYED.seal[W_CODE..W_DATA]);
+    let po2_16 = forge_seal(16, &code);
+    let id_only = |_: u32, root: &Digest| {
+        if *root == KECCAK_IDENTITY_CONTROL_ID {
+            Ok(())
+        } else {
+            Err(VerificationError::ControlVerificationError { control_id: *root })
+        }
+    };
+    let (res, t) = trace::with_trace(|| {
+        verify_with_params(&StarkParams::K1, circuit, &suite, &po2_16, id_only)
+    });
+    assert_eq!(
+        res,
+        Err(VerificationError::InvalidProofOfWork { site: "query" })
+    );
+    assert_eq!(t.site.as_deref(), Some("pow(query)"));
+    let (res, t) = seal_only(&po2_16);
+    assert!(
+        matches!(res, Err(VerificationError::ControlVerificationError { .. })),
+        "{res:?}"
+    );
+    assert_eq!(t.site.as_deref(), Some("control_id"));
+    // The receipt path refuses it at the same site.
+    let mut r = REPLAYED.clone();
+    r.seal = po2_16;
+    let (res, t) =
+        trace::with_trace(|| r.verify_integrity_with_context(&VerifierContext::keccak_identity()));
+    assert!(matches!(
+        res,
+        Err(VerificationError::ControlVerificationError { .. })
+    ));
+    assert_eq!(t.site.as_deref(), Some("control_id"));
+
+    // The general form, with the receipt's own inclusion proof.
+    let hashfn = suite.hashfn.as_ref();
+    let po2 = KECCAK_IDENTITY_PO2 as u32;
+    let id = KECCAK_IDENTITY_CONTROL_ID;
+    let proof = REPLAYED.control_inclusion_proof.clone();
+    let root = KECCAK_IDENTITY_CONTROL_ROOT;
+    check_keccak_identity_code(po2, &id, &proof, &root, hashfn).unwrap();
+    check_keccak_identity_seal_code(po2, &id).unwrap();
+    let mut index = proof.clone();
+    index.index = 256;
+    let mut short = proof.clone();
+    short.digests.pop();
+    let mut sibling = proof.clone();
+    sibling.digests[3].as_mut_words()[0] ^= 1;
+    let cases = [
+        ("po2 16", 16, id, proof.clone(), root),
+        ("other code root", po2, root, proof.clone(), root),
+        ("index 256", po2, id, index, root),
+        ("7 siblings", po2, id, short, root),
+        ("wrong sibling", po2, id, sibling, root),
+        (
+            "other control root",
+            po2,
+            id,
+            proof.clone(),
+            ALLOWED_CONTROL_ROOT,
+        ),
+    ];
+    for (name, po2, code_root, proof, control_root) in cases {
+        let res = check_keccak_identity_code(po2, &code_root, &proof, &control_root, hashfn);
+        assert!(
+            matches!(res, Err(VerificationError::ControlVerificationError { .. })),
+            "{name}: {res:?}"
+        );
+    }
+    check_keccak_identity_seal_code(16, &id).unwrap_err();
+    check_keccak_identity_seal_code(po2, &root).unwrap_err();
+}
+
 /// A wrong nonce at each proof-of-work site fails that site's check; a nonce word >= P is a
 /// format error.
 #[test]

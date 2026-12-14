@@ -56,6 +56,20 @@ fn poseidon2() -> HashSuite<BabyBear> {
     Poseidon2HashSuite::new_suite()
 }
 
+/// The Keccak suite under the Poseidon2 suite's name.
+fn keccak_as_poseidon2() -> HashSuite<BabyBear> {
+    let mut s = keccak();
+    s.name = "poseidon2".into();
+    s
+}
+
+/// The Poseidon2 suite under the Keccak suite's name.
+fn poseidon2_as_keccak() -> HashSuite<BabyBear> {
+    let mut s = poseidon2();
+    s.name = "keccak-256".into();
+    s
+}
+
 #[test]
 fn verifier_refuses_params_other_than_their_info_strings() {
     // Any seal: the parameters are checked before it is read.
@@ -89,6 +103,20 @@ fn verifier_refuses_params_other_than_their_info_strings() {
         verify(&CIRCUIT, &keccak(), &seal, |_, _| Ok(())),
         Err(VerificationError::InvalidHashSuite)
     );
+    // The pairing is by the suite's RNG as well as its name: a relabelled suite is refused
+    // before the seal is read.
+    assert_eq!(
+        open(&StarkParams::V1, &keccak_as_poseidon2()),
+        Err(VerificationError::InvalidHashSuite)
+    );
+    assert_eq!(
+        verify(&CIRCUIT, &keccak_as_poseidon2(), &seal, |_, _| Ok(())),
+        Err(VerificationError::InvalidHashSuite)
+    );
+    assert_eq!(
+        open(&StarkParams::K1, &poseidon2_as_keccak()),
+        Err(VerificationError::InvalidHashSuite)
+    );
     // The pinned pairs read the seal (and fail on its zeros).
     assert_ne!(
         open(&StarkParams::K1, &keccak()),
@@ -115,6 +143,8 @@ fn provers_refuse_params_other_than_their_info_strings() {
     assert!(!zkp(keccak(), weak_k1()));
     assert!(!zkp(keccak(), StarkParams::V1));
     assert!(!zkp(poseidon2(), StarkParams::K1));
+    assert!(!zkp(keccak_as_poseidon2(), StarkParams::V1));
+    assert!(!zkp(poseidon2_as_keccak(), StarkParams::K1));
 
     let recursion = |suite: HashSuite<BabyBear>, p: StarkParams| {
         catch_unwind(AssertUnwindSafe(|| {
@@ -131,4 +161,6 @@ fn provers_refuse_params_other_than_their_info_strings() {
     assert!(!recursion(keccak(), weak_k1()));
     assert!(!recursion(keccak(), StarkParams::V1));
     assert!(!recursion(poseidon2(), StarkParams::K1));
+    assert!(!recursion(keccak_as_poseidon2(), StarkParams::V1));
+    assert!(!recursion(poseidon2_as_keccak(), StarkParams::K1));
 }

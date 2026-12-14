@@ -225,6 +225,9 @@ fn nonce_words_below_p() {
         .unwrap();
     assert!(!pow_valid(&s, 4, bad));
     assert!(pow_ok(&[0u8; 32], 64));
+    // Total: a width above 64 bits is never met (and does not panic).
+    assert!(!pow_ok(&[0u8; 32], 65));
+    assert!(!pow_ok(&[0u8; 32], u32::MAX));
     assert!(!pow_ok(&[0x80; 32], 1));
     assert!(pow_ok(&[0x7f; 32], 1));
 }
