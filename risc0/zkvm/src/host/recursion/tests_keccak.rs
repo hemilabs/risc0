@@ -41,11 +41,11 @@ use risc0_zkp::{
 
 use super::{
     identity_keccak, identity_keccak_with_grinder, identity_keccak_with_pow_start,
-    keccak_seal_bytes, MerkleGroup, KECCAK_IDENTITY_CONTROL_ID, KECCAK_IDENTITY_CONTROL_ROOT,
-    KECCAK_IDENTITY_PO2, KECCAK_IDENTITY_SEAL_BYTES,
+    keccak_seal_bytes, MerkleGroup, UnusableInnerReceipt, KECCAK_IDENTITY_CONTROL_ID,
+    KECCAK_IDENTITY_CONTROL_ROOT, KECCAK_IDENTITY_PO2, KECCAK_IDENTITY_SEAL_BYTES,
 };
 use crate::{
-    sha::Digestible, ReceiptClaim, SuccinctReceipt, SuccinctReceiptVerifierParameters,
+    sha::Digestible, MaybePruned, ReceiptClaim, SuccinctReceipt, SuccinctReceiptVerifierParameters,
     VerifierContext, ALLOWED_CONTROL_ROOT,
 };
 
@@ -681,6 +681,131 @@ fn test_identity_keccak_pins_control_id_and_po2() {
     refused("inclusion index 256", &r);
     r.control_inclusion_proof.index = 0;
     check(&r).0.unwrap();
+}
+
+/// A control inclusion sibling word at or above P (not a Poseidon2 digest) is an ordinary error
+/// on the default path, where Poseidon2's `hash_pair` would assert: in the default context's
+/// check, in `control_root`, and under the Keccak context.
+#[test]
+fn test_unreduced_inclusion_digests_are_errors() {
+    let inner = inner();
+    let ctx = VerifierContext::default().with_dev_mode(false);
+    inner.verify_integrity_with_context(&ctx).unwrap();
+    let p = risc0_core::field::baby_bear::P;
+    for k in 0..inner.control_inclusion_proof.digests.len() {
+        for word in [p, 0x8000_0000, u32::MAX] {
+            let mut r = inner.clone();
+            r.control_inclusion_proof.digests[k].as_mut_words()[0] = word;
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (r.verify_integrity_with_context(&ctx), r.control_root())
+            }));
+            let (verified, root) = res.expect("no panic");
+            assert!(
+                matches!(
+                    verified,
+                    Err(VerificationError::ControlVerificationError { .. })
+                ),
+                "sibling {k} word {word:#x}: {verified:?}"
+            );
+            assert!(root.is_err(), "sibling {k} word {word:#x}");
+        }
+    }
+    // The control ID (the leaf) with a word >= P is refused before the inclusion proof is
+    // hashed.
+    let mut r = inner.clone();
+    r.control_id.as_mut_words()[3] = p;
+    r.verify_integrity_with_context(&ctx).unwrap_err();
+    r.control_root().unwrap_err();
+    // A k1 receipt with the same change: an ordinary error too.
+    let kctx = VerifierContext::keccak_identity();
+    for k in 0..8 {
+        let mut r = REPLAYED.clone();
+        r.control_inclusion_proof.digests[k].as_mut_words()[0] = u32::MAX;
+        r.verify_integrity_with_context(&kctx).unwrap_err();
+    }
+}
+
+/// [identity_keccak] refuses, before proving, every inner receipt `identity.zkr` would not
+/// re-prove, with [UnusableInnerReceipt] (the input's fault): some of them verify under the
+/// default context.
+#[test]
+fn test_identity_keccak_refuses_unusable_inner_receipts() {
+    let inner = inner();
+    let ctx = VerifierContext::default().with_dev_mode(false);
+    let refused = |name: &str, r: &SuccinctReceipt<ReceiptClaim>, want: UnusableInnerReceipt| {
+        let started = std::time::Instant::now();
+        let err = identity_keccak(r).unwrap_err();
+        println!(
+            "{name}: {err} (default context: {:?}; {:?})",
+            r.verify_integrity_with_context(&ctx).err(),
+            started.elapsed()
+        );
+        assert_eq!(
+            err.downcast_ref::<UnusableInnerReceipt>(),
+            Some(&want),
+            "{name}"
+        );
+    };
+    let claim = inner.claim.as_value().unwrap().clone();
+
+    // An index with high bits set: the default context reads only the low 8 bits, so it
+    // verifies; identity.zkr reads an 8-bit path.
+    for high in [1 << 8, 1 << 16, 1 << 31] {
+        let index = inner.control_inclusion_proof.index + high;
+        let mut r = inner.clone();
+        r.control_inclusion_proof.index = index;
+        r.verify_integrity_with_context(&ctx).unwrap();
+        refused(
+            &format!("index {index}"),
+            &r,
+            UnusableInnerReceipt::InclusionIndex(index),
+        );
+    }
+    // Another number of siblings.
+    let mut r = inner.clone();
+    r.control_inclusion_proof.digests.pop();
+    refused("7 siblings", &r, UnusableInnerReceipt::InclusionDepth(7));
+    let mut r = inner.clone();
+    r.control_inclusion_proof.digests.push(Digest::ZERO);
+    refused("9 siblings", &r, UnusableInnerReceipt::InclusionDepth(9));
+    // A sibling word >= P.
+    let mut r = inner.clone();
+    r.control_inclusion_proof.digests[2].as_mut_words()[5] = u32::MAX;
+    refused(
+        "sibling word >= P",
+        &r,
+        UnusableInnerReceipt::InclusionDigest,
+    );
+    // A reduced but wrong sibling: another control root.
+    let mut r = inner.clone();
+    r.control_inclusion_proof.digests[2].as_mut_words()[5] ^= 1;
+    refused("wrong sibling", &r, UnusableInnerReceipt::ControlRoot);
+    // The claim, or its pre-state or post-state, pruned: same digest, so the default context
+    // verifies it.
+    let mut r = inner.clone();
+    r.claim = MaybePruned::Pruned(claim.digest());
+    r.verify_integrity_with_context(&ctx).unwrap();
+    refused("claim pruned", &r, UnusableInnerReceipt::PrunedClaim);
+    let mut pruned = claim.clone();
+    pruned.pre = MaybePruned::Pruned(pruned.pre.digest());
+    let mut r = inner.clone();
+    r.claim = MaybePruned::Value(pruned);
+    r.verify_integrity_with_context(&ctx).unwrap();
+    refused("pre-state pruned", &r, UnusableInnerReceipt::PrunedState);
+    let mut pruned = claim.clone();
+    pruned.post = MaybePruned::Pruned(pruned.post.digest());
+    let mut r = inner.clone();
+    r.claim = MaybePruned::Value(pruned);
+    r.verify_integrity_with_context(&ctx).unwrap();
+    refused("post-state pruned", &r, UnusableInnerReceipt::PrunedState);
+    // Another hash function.
+    let mut r = inner.clone();
+    r.hashfn = "sha-256".into();
+    refused(
+        "sha-256",
+        &r,
+        UnusableInnerReceipt::HashFunction("sha-256".into()),
+    );
 }
 
 /// A wrong nonce at each proof-of-work site fails that site's check; a nonce word >= P is a

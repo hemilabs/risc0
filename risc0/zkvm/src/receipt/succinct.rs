@@ -285,9 +285,8 @@ impl<Claim> SuccinctReceipt<Claim> {
     pub(crate) fn control_root(&self) -> anyhow::Result<Digest> {
         let hash_suite = hash_suite_from_name(&self.hashfn)
             .ok_or_else(|| anyhow::anyhow!("unsupported hash function: {}", self.hashfn))?;
-        Ok(self
-            .control_inclusion_proof
-            .root(&self.control_id, hash_suite.hashfn.as_ref()))
+        self.control_inclusion_proof
+            .checked_root(&self.control_id, hash_suite.hashfn.as_ref())
     }
 
     #[cfg(feature = "prove")]

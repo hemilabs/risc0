@@ -50,7 +50,7 @@ use crate::{
         Unknown,
     },
     receipt::{
-        merkle::{MerkleGroup, MerkleProof},
+        merkle::{MerkleGroup, MerkleProof, ALLOWED_CODE_MERKLE_DEPTH},
         SegmentReceipt, SuccinctReceipt, SuccinctReceiptVerifierParameters,
     },
     sha::Digestible,
@@ -452,10 +452,7 @@ pub fn identity_keccak_with_pow_start(
     query_pow_start: u64,
 ) -> Result<SuccinctReceipt<ReceiptClaim>> {
     tracing::debug!("identity_keccak");
-    ensure!(
-        inner.control_root()? == ALLOWED_CONTROL_ROOT,
-        "identity_keccak re-proves only receipts of the default control root"
-    );
+    check_identity_keccak_inner(inner)?;
 
     let opts = ProverOpts::succinct()
         .with_hashfn("keccak-256".to_string())
@@ -487,6 +484,92 @@ pub fn identity_keccak_with_pow_start(
         claim,
         verifier_parameters: params.digest(),
     })
+}
+
+/// Why [identity_keccak] refuses an inner receipt before proving: `identity.zkr` would not
+/// re-prove it. The input's fault, not the prover's; the error [identity_keccak] and its
+/// variants return for it (find it with `anyhow::Error::downcast_ref`). A receipt that
+/// verifies under the default context can still be refused: the context's inclusion check
+/// reads only the low bits of the index, and it does not need the claim's values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnusableInnerReceipt {
+    /// The receipt's hash function is not `"poseidon2"`, the only one `identity.zkr` verifies.
+    HashFunction(String),
+    /// The control inclusion proof's index is not below `2^ALLOWED_CODE_MERKLE_DEPTH`
+    /// (`identity.zkr` reads it as an 8-bit path).
+    InclusionIndex(u32),
+    /// The control inclusion proof does not have `ALLOWED_CODE_MERKLE_DEPTH` siblings.
+    InclusionDepth(usize),
+    /// A digest of the control inclusion proof (or the control ID) is not a valid Poseidon2
+    /// digest (a word at or above the field's modulus).
+    InclusionDigest,
+    /// The control inclusion proof does not reach the default control root
+    /// ([ALLOWED_CONTROL_ROOT]).
+    ControlRoot,
+    /// The claim is pruned: `identity.zkr` takes its fields.
+    PrunedClaim,
+    /// The claim's pre-state or post-state is pruned: `identity.zkr` takes their values.
+    PrunedState,
+}
+
+impl core::fmt::Display for UnusableInnerReceipt {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("identity_keccak: unusable inner receipt: ")?;
+        match self {
+            Self::HashFunction(h) => write!(f, "hash function {h}, not poseidon2"),
+            Self::InclusionIndex(i) => write!(
+                f,
+                "control inclusion index {i} is not below 2^{ALLOWED_CODE_MERKLE_DEPTH}"
+            ),
+            Self::InclusionDepth(n) => write!(
+                f,
+                "control inclusion proof of {n} siblings, not {ALLOWED_CODE_MERKLE_DEPTH}"
+            ),
+            Self::InclusionDigest => f.write_str(
+                "a control inclusion digest is not a valid digest for its hash function",
+            ),
+            Self::ControlRoot => f.write_str("not a receipt of the default control root"),
+            Self::PrunedClaim => f.write_str("its claim is pruned"),
+            Self::PrunedState => f.write_str("its claim's pre-state or post-state is pruned"),
+        }
+    }
+}
+
+impl std::error::Error for UnusableInnerReceipt {}
+
+/// The inputs `identity.zkr` refuses, checked before [identity_keccak] proves anything (it
+/// does not verify the receipt: verify it first).
+fn check_identity_keccak_inner(
+    inner: &SuccinctReceipt<ReceiptClaim>,
+) -> Result<(), UnusableInnerReceipt> {
+    if inner.hashfn != "poseidon2" {
+        return Err(UnusableInnerReceipt::HashFunction(inner.hashfn.clone()));
+    }
+    let proof = &inner.control_inclusion_proof;
+    if proof.index >= 1 << ALLOWED_CODE_MERKLE_DEPTH {
+        return Err(UnusableInnerReceipt::InclusionIndex(proof.index));
+    }
+    if proof.digests.len() != ALLOWED_CODE_MERKLE_DEPTH {
+        return Err(UnusableInnerReceipt::InclusionDepth(proof.digests.len()));
+    }
+    let root = proof
+        .checked_root(
+            &inner.control_id,
+            Poseidon2HashSuite::new_suite().hashfn.as_ref(),
+        )
+        .map_err(|_| UnusableInnerReceipt::InclusionDigest)?;
+    if root != ALLOWED_CONTROL_ROOT {
+        return Err(UnusableInnerReceipt::ControlRoot);
+    }
+    let claim = inner
+        .claim
+        .as_value()
+        .map_err(|_| UnusableInnerReceipt::PrunedClaim)?;
+    if claim.pre.as_value().is_err() || claim.post.as_value().is_err() {
+        return Err(UnusableInnerReceipt::PrunedState);
+    }
+    Ok(())
 }
 
 /// The seal of a Keccak identity stage receipt as bytes (its words, little-endian), the form an
