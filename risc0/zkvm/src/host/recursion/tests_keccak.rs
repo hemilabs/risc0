@@ -706,6 +706,15 @@ fn test_identity_keccak_rejects_31_bit_query_nonce() {
     fault::with_pow_check_ablated("A", || {
         receipt.verify_integrity_with_context(&ctx).unwrap_err();
     });
+    // A panic caught outside the ablation's scope does not leave the check ablated.
+    let caught = std::panic::catch_unwind(|| {
+        fault::with_pow_check_ablated("query", || -> () { panic!("inside the ablation") })
+    });
+    assert!(caught.is_err());
+    assert_eq!(
+        receipt.verify_integrity_with_context(&ctx),
+        Err(VerificationError::InvalidProofOfWork { site: "query" })
+    );
 }
 
 /// Another query PoW start (`Prover::set_query_pow_start`) gives another valid nonce, other

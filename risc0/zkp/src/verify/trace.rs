@@ -125,15 +125,26 @@ std::thread_local! {
 }
 
 /// Run `f` recording every verification it runs on this thread; returns its result and the
-/// trace. Nested calls record into the innermost.
+/// trace. Nested calls record into the innermost. The previous state comes back when `f`
+/// returns or unwinds (a caught panic leaves no trace recording).
 pub fn with_trace<R>(f: impl FnOnce() -> R) -> (R, Trace) {
-    let prev = STATE.with(|s| {
+    /// Puts the previous state back on drop, unless taken first.
+    struct Restore(Option<Option<State>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(prev) = self.0.take() {
+                STATE.with(|s| s.replace(prev));
+            }
+        }
+    }
+    let mut restore = Restore(Some(STATE.with(|s| {
         s.replace(Some(State {
             trace: Trace::default(),
             query: None,
         }))
-    });
+    })));
     let out = f();
+    let prev = restore.0.take().unwrap();
     let state = STATE.with(|s| s.replace(prev)).unwrap();
     (out, state.trace)
 }
@@ -250,5 +261,33 @@ mod tests {
         assert_eq!(Trace::from_text(&t.to_text()), Some(t.clone()));
         assert!(!active());
         value("ignored", "x");
+    }
+
+    /// A panic caught outside [with_trace] leaves no recording on, and one caught inside a
+    /// nested scope returns to the outer recording.
+    #[test]
+    fn with_trace_restores_on_unwind() {
+        assert!(!active());
+        let caught = std::panic::catch_unwind(|| with_trace(|| -> () { panic!("inside") }));
+        assert!(caught.is_err());
+        assert!(!active(), "a trace recording outlived its scope");
+        let (_, outer) = with_trace(|| {
+            value("outer", "1");
+            let inner = std::panic::catch_unwind(|| {
+                with_trace(|| -> () {
+                    value("inner", "2");
+                    panic!("inner")
+                })
+            });
+            assert!(inner.is_err());
+            value("after", "3");
+        });
+        assert_eq!(
+            outer.values,
+            [("outer", "1"), ("after", "3")]
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .to_vec()
+        );
+        assert!(!active());
     }
 }

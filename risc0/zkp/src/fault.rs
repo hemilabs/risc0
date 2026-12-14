@@ -17,9 +17,10 @@
 //! low-degree one before its commitment, or a proof-of-work nonce that is valid only for one bit
 //! less or only before the site's preceding absorb, everything else honest), seals with a
 //! deliberately invalid proof of work, and a verifier with PoW checks ablated. All are
-//! thread-local and scoped to a closure.
+//! thread-local and scoped to a closure: each scope restores the previous state when the closure
+//! returns or unwinds, so a caught panic leaves no hook on.
 
-use std::{cell::Cell, vec::Vec};
+use std::{cell::Cell, thread::LocalKey, vec::Vec};
 
 use risc0_core::field::{baby_bear::P, Elem};
 
@@ -63,13 +64,33 @@ thread_local! {
     static INJECTION: Cell<Option<(Injection, [u8; 32])>> = const { Cell::new(None) };
 }
 
+/// Sets a thread-local hook for the life of the guard and restores its previous value on drop,
+/// also when the closure it guards unwinds.
+struct Scoped<T: Copy + 'static> {
+    key: &'static LocalKey<Cell<T>>,
+    prev: T,
+}
+
+impl<T: Copy + 'static> Scoped<T> {
+    fn set(key: &'static LocalKey<Cell<T>>, value: T) -> Self {
+        Self {
+            key,
+            prev: key.with(|c| c.replace(value)),
+        }
+    }
+}
+
+impl<T: Copy + 'static> Drop for Scoped<T> {
+    fn drop(&mut self) {
+        self.key.with(|c| c.set(self.prev));
+    }
+}
+
 /// Run `f` with this thread's prover injecting `injection`; `seed` fixes its random polynomial
 /// (checked in beside the noise seed and the query nonce, App. F.1).
 pub fn with_injection<R>(injection: Injection, seed: [u8; 32], f: impl FnOnce() -> R) -> R {
-    let prev = INJECTION.with(|c| c.replace(Some((injection, seed))));
-    let out = f();
-    INJECTION.with(|c| c.set(prev));
-    out
+    let _scope = Scoped::set(&INJECTION, Some((injection, seed)));
+    f()
 }
 
 /// The injection in force on this thread, if any.
@@ -81,10 +102,8 @@ pub fn injection() -> Option<Injection> {
 /// fails the check (both words must still be below P), so the seal carries an invalid nonce and
 /// a transcript consistent with it (the `I-POW-*` injected seals).
 pub fn with_invalid_nonces_accepted<R>(f: impl FnOnce() -> R) -> R {
-    let prev = ACCEPT_INVALID_NONCES.with(|c| c.replace(true));
-    let out = f();
-    ACCEPT_INVALID_NONCES.with(|c| c.set(prev));
-    out
+    let _scope = Scoped::set(&ACCEPT_INVALID_NONCES, true);
+    f()
 }
 
 /// Run `f` with this thread's verifier skipping the bit check of the proof of work at `site`
@@ -100,10 +119,8 @@ pub fn with_pow_checks_ablated<R>(sites: &[&'static str], f: impl FnOnce() -> R)
     for site in sites {
         set[site_index(site)] = true;
     }
-    let prev = ABLATED_POW_SITES.with(|c| c.replace(set));
-    let out = f();
-    ABLATED_POW_SITES.with(|c| c.set(prev));
-    out
+    let _scope = Scoped::set(&ABLATED_POW_SITES, set);
+    f()
 }
 
 fn site_index(site: &str) -> usize {
@@ -200,4 +217,47 @@ pub(crate) fn injected_nonce(
     };
     tracing::warn!("fault injection {injection:?}: nonce {nonce} at site {site}");
     Some(nonce)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    use super::*;
+
+    /// Each scope restores the previous state when its closure unwinds: a panic caught outside
+    /// the scope leaves no hook on (and nested scopes unwind to the outer one's state).
+    #[test]
+    fn scopes_restore_on_unwind() {
+        let off = || {
+            !pow_check_ablated("A")
+                && !pow_check_ablated("B")
+                && !pow_check_ablated("query")
+                && !invalid_nonces_accepted()
+                && injection().is_none()
+        };
+        assert!(off());
+        let caught = catch_unwind(AssertUnwindSafe(|| {
+            with_pow_checks_ablated(&["A", "B", "query"], || {
+                with_invalid_nonces_accepted(|| {
+                    with_injection(Injection::Ali, [7; 32], || {
+                        assert!(pow_check_ablated("query"));
+                        assert!(invalid_nonces_accepted());
+                        assert_eq!(injection(), Some(Injection::Ali));
+                        panic!("inside every scope");
+                    })
+                })
+            })
+        }));
+        assert!(caught.is_err());
+        assert!(off(), "a hook outlived its scope's unwinding");
+
+        with_pow_check_ablated("A", || {
+            let inner =
+                catch_unwind(|| with_pow_check_ablated("query", || -> () { panic!("inner") }));
+            assert!(inner.is_err());
+            assert!(pow_check_ablated("A") && !pow_check_ablated("query"));
+        });
+        assert!(off());
+    }
 }
