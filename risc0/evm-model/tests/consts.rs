@@ -15,19 +15,32 @@
 //! The model's pinned k1 constants (`consts.rs`, the values Facts pins) against their sources:
 //! `StarkParams::K1`, and the Keccak identity stage's po2, control ID, control root and inner
 //! root in risc0-circuit-recursion and risc0-zkvm. A lowered copy (a PoW width, the query count,
-//! an arity) fails here even while honest seals still verify.
+//! an arity) fails here even while honest seals still verify. Also the model's copies of the
+//! recursion circuit (its info string, which STATE0 hashes, its sizes, the tap layout of
+//! `data/taps.json`, the trees' leaf widths, and the constraint program `data/def.json`) against
+//! risc0-circuit-recursion's own: a regenerated circuit with the same group widths fails here.
 
 use risc0_circuit_recursion::{
     control_id::ALLOWED_CONTROL_ROOT,
     control_id_keccak256::{
         KECCAK_IDENTITY_CONTROL_ID, KECCAK_IDENTITY_CONTROL_ROOT, KECCAK_IDENTITY_PO2,
     },
+    CircuitImpl, CIRCUIT,
 };
-use risc0_evm_model::consts::{self, Tree};
+use risc0_evm_model::{
+    circuit::{self, ntaps, DEF, ZERO_TAP},
+    consts::{self, Tree},
+    field::{Ext, Fp, P},
+};
 use risc0_zkp::{
-    adapter::K1_PROOF_SYSTEM_INFO,
+    adapter::{CircuitInfo, PolyExt, TapsProvider, K1_PROOF_SYSTEM_INFO},
     core::{digest::Digest, hash::keccak::KeccakHashSuite},
+    field::{
+        baby_bear::{BabyBear, BabyBearElem, BabyBearExtElem},
+        ExtElem as _,
+    },
     params::StarkParams,
+    QUOTIENT_SPLIT,
 };
 use risc0_zkvm::SuccinctReceiptVerifierParameters;
 
@@ -96,4 +109,133 @@ fn k1_control_constants_are_the_stages() {
         Some(consts::INNER_CONTROL_ROOT)
     );
     assert_eq!(&p.proof_system_info.0, consts::K1_INFO);
+}
+
+#[test]
+fn circuit_copies_are_the_recursion_circuits() {
+    assert_eq!(consts::CIRCUIT_INFO, &CircuitImpl::CIRCUIT_INFO.0);
+    assert_eq!(consts::OUT_SIZE, CircuitImpl::OUTPUT_SIZE);
+    assert_eq!(consts::MIX_SIZE, CircuitImpl::MIX_SIZE);
+    assert_eq!(consts::CHECK_SIZE, QUOTIENT_SPLIT * 4);
+
+    // The tap layout (data/taps.json): every register's offset, group, combo, size and backs,
+    // and the combos.
+    let taps = CircuitImpl.get_taps();
+    assert_eq!(consts::NTAPS, taps.tap_size());
+    let model = &*circuit::TAPS;
+    assert_eq!(model.regs.len(), taps.reg_count());
+    for (i, (m, r)) in model.regs.iter().zip(taps.regs()).enumerate() {
+        assert_eq!(
+            (m.offset, m.group, m.combo, m.size),
+            (r.offset(), r.group(), r.combo_id(), r.size()),
+            "register {i}"
+        );
+        let backs: Vec<u32> = (0..r.size()).map(|i| r.back(i) as u32).collect();
+        assert_eq!(m.backs, backs, "register {i}");
+    }
+    let combo_taps: Vec<u32> = taps.combo_taps.iter().map(|&b| b as u32).collect();
+    assert_eq!(model.combo_taps, combo_taps);
+    let combo_begin: Vec<usize> = taps.combo_begin.iter().map(|&b| b as usize).collect();
+    assert_eq!(model.combo_begin, combo_begin);
+
+    // The leaf widths of the register-group trees (accum, code, data) and the check tree.
+    use risc0_circuit_recursion::{REGISTER_GROUP_ACCUM, REGISTER_GROUP_CODE, REGISTER_GROUP_DATA};
+    assert_eq!(
+        Tree::Accum.leaf_words(),
+        taps.group_size(REGISTER_GROUP_ACCUM)
+    );
+    assert_eq!(
+        Tree::Code.leaf_words(),
+        taps.group_size(REGISTER_GROUP_CODE)
+    );
+    assert_eq!(
+        Tree::Data.leaf_words(),
+        taps.group_size(REGISTER_GROUP_DATA)
+    );
+    assert_eq!(Tree::Check.leaf_words(), consts::CHECK_SIZE);
+}
+
+/// xorshift64.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn fp(&mut self) -> u32 {
+        (self.next() % P as u64) as u32
+    }
+
+    fn ext(&mut self) -> [u32; 4] {
+        [self.fp(), self.fp(), self.fp(), self.fp()]
+    }
+}
+
+fn rust_ext(v: [u32; 4]) -> BabyBearExtElem {
+    BabyBearExtElem::new(
+        BabyBearElem::new(v[0]),
+        BabyBearElem::new(v[1]),
+        BabyBearElem::new(v[2]),
+        BabyBearElem::new(v[3]),
+    )
+}
+
+/// The recursion circuit's validity polynomial (`poly_ext`) at one point.
+fn rust_eval(poly_mix: [u32; 4], u: &[[u32; 4]], out: &[u32; 32], mix: &[u32; 20]) -> [u32; 4] {
+    let u: Vec<BabyBearExtElem> = u.iter().map(|v| rust_ext(*v)).collect();
+    let out: Vec<BabyBearElem> = out.iter().map(|v| BabyBearElem::new(*v)).collect();
+    let mix: Vec<BabyBearElem> = mix.iter().map(|v| BabyBearElem::new(*v)).collect();
+    let r = PolyExt::<BabyBear>::poly_ext(&CIRCUIT, &rust_ext(poly_mix), &u, &[&out, &mix]);
+    let s = r.tot.subelems();
+    [s[0].as_u32(), s[1].as_u32(), s[2].as_u32(), s[3].as_u32()]
+}
+
+/// The model's constraint program (data/def.json) at the same point.
+fn model_eval(poly_mix: [u32; 4], u: &[[u32; 4]], out: &[u32; 32], mix: &[u32; 20]) -> [u32; 4] {
+    let u: Vec<Ext> = u.iter().map(|v| Ext::from_u32s(*v)).collect();
+    let mix: Vec<Fp> = mix.iter().map(|v| Fp(*v)).collect();
+    DEF.eval(Ext::from_u32s(poly_mix), &u, out, &mix)
+        .0
+        .map(|x| x.0)
+}
+
+/// The model's constraint program equals the circuit's `poly_ext` at random points with every
+/// statement word random, and depends on each of the 32 statement words as `poly_ext` does.
+#[test]
+fn constraint_program_is_the_recursion_circuits() {
+    let n = ntaps();
+    assert_eq!(n, consts::NTAPS);
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let point = |rng: &mut Rng| {
+        let poly_mix = rng.ext();
+        let mut u: Vec<[u32; 4]> = (0..n).map(|_| rng.ext()).collect();
+        u[ZERO_TAP] = [0; 4];
+        let out: [u32; 32] = core::array::from_fn(|_| rng.fp());
+        let mix: [u32; 20] = core::array::from_fn(|_| rng.fp());
+        (poly_mix, u, out, mix)
+    };
+    for trial in 0..64 {
+        let (poly_mix, u, out, mix) = point(&mut rng);
+        assert_eq!(
+            rust_eval(poly_mix, &u, &out, &mix),
+            model_eval(poly_mix, &u, &out, &mix),
+            "trial {trial}"
+        );
+    }
+    let (poly_mix, u, out, mix) = point(&mut rng);
+    let base = rust_eval(poly_mix, &u, &out, &mix);
+    for k in 0..out.len() {
+        let mut changed = out;
+        changed[k] = (changed[k] + 1) % P;
+        let r = rust_eval(poly_mix, &u, &changed, &mix);
+        assert_eq!(r, model_eval(poly_mix, &u, &changed, &mix), "out[{k}]");
+        assert_ne!(
+            r, base,
+            "the constraint polynomial does not depend on out[{k}]"
+        );
+    }
 }

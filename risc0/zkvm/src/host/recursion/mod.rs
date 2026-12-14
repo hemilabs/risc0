@@ -54,6 +54,8 @@ mod tests_keccak_injected;
 #[cfg(feature = "prove")]
 pub use crate::receipt::merkle::{MerkleGroup, MerkleProof};
 pub use risc0_circuit_recursion::control_id::{ALLOWED_CONTROL_IDS, ALLOWED_CONTROL_ROOT};
+// Public as `risc0_zkvm::recursion::*`, which only a `prove` build has.
+#[cfg(feature = "prove")]
 pub use risc0_circuit_recursion::control_id_keccak256::{
     KECCAK_IDENTITY_CONTROL_ID, KECCAK_IDENTITY_CONTROL_ROOT, KECCAK_IDENTITY_PO2,
 };

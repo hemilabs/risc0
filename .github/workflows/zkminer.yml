@@ -16,11 +16,12 @@ concurrency:
 permissions:
   contents: read
 
+# No RISC0_SKIP_BUILD_KERNELS: the tests below link the CPU prover, whose C++ kernels it would
+# skip (no GPU feature is on, so only the CPU kernels are built).
 env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
   RISC0_SKIP_BUILD: 1
-  RISC0_SKIP_BUILD_KERNELS: 1
 
 defaults:
   run:
@@ -42,20 +43,28 @@ jobs:
           # The recursion programs (identity.zkr) are LFS objects.
           lfs: true
       - uses: ./.github/actions/rustup
+      # Each gate is its own step, and every step runs whatever an earlier one gave, so one
+      # failure does not hide another.
       - name: Test hooks are off in release targets
-        # check-test-hooks-off.sh (static check, and every release selection resolved for all
-        # targets, zk-miner's builds included), and its test against selections and a scratch
-        # workspace that enable a hook.
+        # check-test-hooks-off.sh (static check over the whole resolve graph, and every release
+        # selection resolved for all targets, zk-miner's builds included), and its test against
+        # selections and scratch workspaces that enable a hook.
         run: bash ./.github/scripts/check-test-hooks-off_test.sh
-      - name: Security figures (pq-bits)
-        run: |
-          cargo test -p pq-bits
-          cargo run -p pq-bits -- check
-      - name: Keccak identity stage constants
+      - name: Security figures (pq-bits tests)
+        if: ${{ !cancelled() }}
+        run: cargo test -p pq-bits
+      - name: Security figures (pq-bits check)
+        if: ${{ !cancelled() }}
+        run: cargo run -p pq-bits -- check
+      - name: Keccak identity stage control ID
         # KECCAK_IDENTITY_CONTROL_ID recomputed from identity.zkr and the control root from it
-        # (risc0-circuit-recursion); risc0-evm-model's pinned k1 constants (PoW bits, queries,
-        # arities, LDE size, final degree, po2, control ID, inner root) against StarkParams::K1
-        # and the Rust constants, with its unit tests.
-        run: |
-          cargo test -p risc0-circuit-recursion --lib control_id_keccak256 -- --nocapture
-          cargo test -p risc0-evm-model
+        # (risc0-circuit-recursion).
+        if: ${{ !cancelled() }}
+        run: cargo test -p risc0-circuit-recursion --lib control_id_keccak256 -- --nocapture
+      - name: Verifier model constants and tests (risc0-evm-model)
+        # risc0-evm-model's pinned k1 constants (PoW bits, queries, arities, LDE size, final
+        # degree, po2, control ID, inner root) against StarkParams::K1 and the Rust constants,
+        # its circuit copies (info string, sizes, taps, leaf widths, the constraint program)
+        # against the recursion circuit, and its unit tests.
+        if: ${{ !cancelled() }}
+        run: cargo test -p risc0-evm-model
