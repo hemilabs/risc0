@@ -2,7 +2,9 @@ name: zkminer gates
 
 # The release gates of the `zkminer/*` branches, which zk-miner pins (main.yml runs only for
 # pull requests into main and release-*): test hooks off in every release build, the Keccak
-# identity stage's security figures, and its pinned constants recomputed.
+# identity stage's security figures, its pinned constants recomputed, and the verifier's tests
+# that accept and reject real k1 seals (replayed proofs: no 32-bit proof of work is ground, no
+# GPU is needed).
 on:
   push:
     branches: ["zkminer/**"]
@@ -50,21 +52,66 @@ jobs:
         # selection resolved for all targets, zk-miner's builds included), and its test against
         # selections and scratch workspaces that enable a hook.
         run: bash ./.github/scripts/check-test-hooks-off_test.sh
+      # Every cargo test step names its test binaries and the least number of tests each must
+      # pass (cargo-test-expect.sh), so a filter that matches nothing fails instead of passing.
       - name: Security figures (pq-bits tests)
         if: ${{ !cancelled() }}
-        run: cargo test -p pq-bits
+        run: >-
+          bash ./.github/scripts/cargo-test-expect.sh src/lib.rs=23 tests/constraints.rs=2
+          tests/vendor.rs=3 -- -p pq-bits
       - name: Security figures (pq-bits check)
         if: ${{ !cancelled() }}
         run: cargo run -p pq-bits -- check
       - name: Keccak identity stage control ID
         # KECCAK_IDENTITY_CONTROL_ID recomputed from identity.zkr and the control root from it
-        # (risc0-circuit-recursion).
+        # (risc0-circuit-recursion), both tests named exactly.
         if: ${{ !cancelled() }}
-        run: cargo test -p risc0-circuit-recursion --lib control_id_keccak256 -- --nocapture
+        run: >-
+          bash ./.github/scripts/cargo-test-expect.sh src/lib.rs=2 --
+          -p risc0-circuit-recursion --lib --
+          control_id_keccak256::tests::keccak_identity_control_id_is_anchored
+          control_id_keccak256::tests::keccak_identity_control_root_regenerates
+          --exact --nocapture
       - name: Verifier model constants and tests (risc0-evm-model)
         # risc0-evm-model's pinned k1 constants (PoW bits, queries, arities, LDE size, final
         # degree, po2, control ID, inner root) against StarkParams::K1 and the Rust constants,
         # its circuit copies (info string, sizes, taps, leaf widths, the constraint program)
         # against the recursion circuit, and its unit tests.
         if: ${{ !cancelled() }}
-        run: cargo test -p risc0-evm-model
+        run: >-
+          bash ./.github/scripts/cargo-test-expect.sh src/lib.rs=8 tests/consts.rs=4 --
+          -p risc0-evm-model
+      - name: STARK verifier and parameters (risc0-zkp)
+        # The verifier's and the parameters' unit tests, with the hooks the seal tests use: the
+        # po2 and PoW-width bounds, parameters bound to their info string and suite, the PoW
+        # checks, the Keccak suite's known answers, the hooks' scoping.
+        if: ${{ !cancelled() }}
+        run: >-
+          bash ./.github/scripts/cargo-test-expect.sh src/lib.rs=51 --
+          -p risc0-zkp --features prove,fault-injection,trace --lib
+      - name: Recursion parameters and golden seals (risc0-circuit-recursion)
+        # The recursion prover and verifier refuse parameters other than their info string's
+        # and suites they do not pair with; the default protocol's CPU seals are bit-identical
+        # to the golden ones.
+        if: ${{ !cancelled() }}
+        run: >-
+          bash ./.github/scripts/cargo-test-expect.sh src/lib.rs=6 --
+          -p risc0-circuit-recursion --lib -- prove::params_tests prove::seal_tests
+      - name: Keccak identity stage seals (risc0-zkvm)
+        # Replayed k1 proofs (recorded query nonces): accepted under
+        # VerifierContext::keccak_identity() and by the verifier model; refused when tampered, at
+        # a wrong nonce at each proof-of-work site (Rust and model), above the po2 bound, off the
+        # pinned control ID, po2 or inclusion proof, with an unusable inner receipt; the injected
+        # seals at their sites; and the receipt-level tests (inclusion proofs, contexts).
+        if: ${{ !cancelled() }}
+        run: >-
+          bash ./.github/scripts/cargo-test-expect.sh src/lib.rs=43 --
+          -p risc0-zkvm --features prove --lib -- tests_keccak receipt:: --test-threads=2
+      - name: Receipt trace sites and the Keccak context (risc0-zkvm integration tests)
+        # The receipt-level trace sites without risc0-zkvm's own trace feature, and
+        # VerifierContext::keccak_identity() in a process with RISC0_DEV_MODE set.
+        if: ${{ !cancelled() }}
+        run: >-
+          bash ./.github/scripts/cargo-test-expect.sh tests/receipt_trace_sites.rs=1
+          tests/keccak_identity_context.rs=1 --
+          -p risc0-zkvm --features prove --test receipt_trace_sites --test keccak_identity_context

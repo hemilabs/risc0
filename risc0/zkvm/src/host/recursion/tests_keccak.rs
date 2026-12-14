@@ -943,6 +943,108 @@ fn test_identity_keccak_rejects_wrong_nonces() {
     }
 }
 
+/// identity.zkr's code tree under k1 at level 16 (65,536 digests, each over 32 rows of the code
+/// group's LDE), the code table of the verifier model (risc0-evm-model), which refuses a table
+/// that does not hash up to [KECCAK_IDENTITY_CONTROL_ID]. Computed here as the prover commits the
+/// code group, so no table file is needed.
+fn model_code_table() -> risc0_evm_model::table::CodeTable {
+    use rayon::prelude::*;
+    use risc0_circuit_recursion::prove::zkr::get_zkr;
+    use risc0_core::field::{baby_bear::BabyBearElem, Elem as _};
+    use risc0_zkp::{
+        hal::{cpu::CpuHal, Buffer as _, Hal as _},
+        prove::poly_group::PolyGroup,
+    };
+
+    let program = get_zkr("identity.zkr", KECCAK_IDENTITY_PO2).unwrap();
+    let suite = KeccakHashSuite::new_suite();
+    let hal = CpuHal::new(suite.clone());
+    let (cycles, cols) = (1 << program.po2, program.code_size);
+    let mut code = vec![BabyBearElem::ZERO; cycles * cols];
+    for (cycle, row) in program.code_by_row().enumerate() {
+        for (i, elem) in row.iter().enumerate() {
+            code[cycles * i + cycle] = *elem;
+        }
+    }
+    let coeffs = hal.copy_from_elem("coeffs", &code);
+    hal.batch_interpolate_ntt(&coeffs, cols);
+    hal.zk_shift(&coeffs, cols);
+    let k1 = StarkParams::K1;
+    let group = PolyGroup::new_with_params(
+        &hal,
+        coeffs,
+        cols,
+        cycles,
+        "code",
+        k1.lde_inv_rate,
+        k1.queries,
+    );
+    assert_eq!(*group.merkle.root(), KECCAK_IDENTITY_CONTROL_ID);
+    // The Merkle leaves are the LDE's rows (column-major), hashed; then five levels up.
+    let rows = cycles * k1.lde_inv_rate;
+    let hashfn = suite.hashfn.as_ref();
+    let mut level = Vec::new();
+    group.evaluated.as_ref().unwrap().view(|m| {
+        level = (0..rows)
+            .into_par_iter()
+            .map(|row| {
+                let leaf: Vec<BabyBearElem> = (0..cols).map(|c| m[c * rows + row]).collect();
+                *hashfn.hash_elem_slice(&leaf)
+            })
+            .collect::<Vec<Digest>>();
+    });
+    while level.len() > 1 << 16 {
+        level = level
+            .chunks_exact(2)
+            .map(|p| *hashfn.hash_pair(&p[0], &p[1]))
+            .collect();
+    }
+    let bytes: Vec<u8> = level.iter().flat_map(|d| d.as_bytes().to_vec()).collect();
+    risc0_evm_model::table::CodeTable::from_level16(&bytes).unwrap()
+}
+
+/// The verifier model (risc0-evm-model, the Rust mirror of the Solidity verifier) on the
+/// replayed seal: the encoded session is accepted for the receipt's claim under both chunk plans,
+/// and a wrong nonce at each proof-of-work site is refused at that site's check
+/// (`openSession` reverts `PowError(0)`, `PowError(1)`, `PowError(2)` for A, B, query), as the
+/// Rust verifier refuses it at `pow(site)` ([test_identity_keccak_rejects_wrong_nonces]).
+#[test]
+fn test_model_verdicts_on_the_replayed_seal() {
+    use risc0_evm_model::{
+        codec::encode_session,
+        consts::{O_NA, O_NB, O_NQ},
+        facts::{Opts, Verdict},
+        verify_session,
+    };
+
+    let table = model_code_table();
+    let claim: [u8; 32] = REPLAYED.claim.digest().as_bytes().try_into().unwrap();
+    for plan in ["unbound", "bound"] {
+        let sess = encode_session(&REPLAYED.seal, &table, plan).unwrap();
+        let (verdict, _) = verify_session(&sess, &table, Opts::default());
+        assert_eq!(verdict, Verdict::Accept { claim }, "{plan} plan");
+    }
+    // The same wrong nonces as test_identity_keccak_rejects_wrong_nonces (the low word + 1), in
+    // the session's fixed part, where each nonce is two big-endian words (high, low).
+    let honest = encode_session(&REPLAYED.seal, &table, "bound").unwrap();
+    for (i, (site, at)) in [("A", O_NA), ("B", O_NB), ("query", O_NQ)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut sess = honest.clone();
+        let lo = &mut sess.fixed[at + 4..at + 8];
+        let word = u32::from_be_bytes(lo.try_into().unwrap()) + 1;
+        lo.copy_from_slice(&word.to_be_bytes());
+        let (verdict, _) = verify_session(&sess, &table, Opts::default());
+        println!("site {site}: model {}", verdict.site());
+        assert_eq!(
+            verdict.site(),
+            format!("openSession:PowError({i})"),
+            "{site}"
+        );
+    }
+}
+
 /// `I-POW-R`: a seal whose query nonce has 31 leading zero bits but not 32, with every other
 /// part consistent with it. The verifier rejects it at the query site; one with that check
 /// ablated accepts it.

@@ -7417,6 +7417,7 @@ dependencies = [
  "risc0-circuit-recursion",
  "risc0-circuit-rv32im",
  "risc0-core",
+ "risc0-evm-model",
  "risc0-groth16",
  "risc0-zkos-v1compat",
  "risc0-zkp",
