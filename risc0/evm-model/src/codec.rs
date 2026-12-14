@@ -263,8 +263,9 @@ pub fn mask_of(qs: &[usize]) -> u64 {
     qs.iter().fold(0, |m, q| m | 1 << q)
 }
 
-/// The positions a fixed part's transcript draws (PoW checks ablated: the encoder replays, it
-/// does not verify).
+/// The positions a fixed part's transcript draws (PoW checks ablated and the statement
+/// unchecked: the encoder replays, it does not verify, so the positions of a fixed part Facts
+/// would refuse come back too).
 pub fn positions_of(fixed: &[u8], opts: Opts) -> Result<[u32; QUERIES]> {
     let o = Opts {
         ablate_pow: [true; 3],
@@ -371,8 +372,9 @@ fn digests_at(b: &[u8], o: usize, n: usize) -> Vec<Digest> {
 /// It is a pure inverse of the encoding, not a verdict: it checks that every value is canonical
 /// and every length exact, and replays the transcript only for the positions (with the
 /// proof-of-work checks ablated and the statement unchecked). It checks neither the proofs of
-/// work nor the statement nor any opening; verify the decoded seal with the Rust verifier
-/// (`VerifierContext::keccak_identity()`).
+/// work nor the statement nor any opening; verify the decoded seal with the Rust verifier:
+/// `risc0_zkvm::verify_keccak_identity_seal(&seal.to_words())`, which checks the code and the
+/// statement and returns the claim digest the seal proves (compare it with the session's).
 pub fn decode_session(fixed: &[u8], chunks: &[(u64, Vec<u8>)], table: &CodeTable) -> Result<Seal> {
     ensure!(fixed.len() == FIXED_LEN, "fixed part of {} B", fixed.len());
     let mut out = [0u32; 32];

@@ -59,27 +59,71 @@ pub mod trace;
 
 use codec::{Refusal, Session};
 use facts::{Opts, Verdict};
+use hash::Digest;
 use table::CodeTable;
 use trace::Trace;
 
-/// Encodes a Rust seal (LE words) with `plan` and runs the session; an encoder refusal is
-/// returned as the error.
+/// Why [verify_seal] did not accept a seal: no fact was set.
+#[derive(Debug)]
+pub enum SealError {
+    /// The encoder refused the seal, or the plan is unknown: no session ran ([is_refusal] tells
+    /// an encoder refusal).
+    Refused(anyhow::Error),
+    /// The session ran and set no fact: its verdict, a [Verdict::Reject] or [Verdict::NoFact]
+    /// (never [Verdict::Accept]).
+    Rejected(Verdict),
+}
+
+impl SealError {
+    /// The verdict of the session, if one ran.
+    pub fn verdict(&self) -> Option<&Verdict> {
+        match self {
+            Self::Rejected(v) => Some(v),
+            Self::Refused(_) => None,
+        }
+    }
+
+    /// The encoder's error, if no session ran.
+    pub fn refusal(&self) -> Option<&anyhow::Error> {
+        match self {
+            Self::Refused(e) => Some(e),
+            Self::Rejected(_) => None,
+        }
+    }
+}
+
+impl core::fmt::Display for SealError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Refused(e) => write!(f, "{e}"),
+            Self::Rejected(v) => write!(f, "the session sets no fact: {}", v.site()),
+        }
+    }
+}
+
+impl std::error::Error for SealError {}
+
+/// Encodes a Rust seal (LE words) with `plan` and runs the session. `Ok` holds the claim digest
+/// whose fact the session set, and is returned only then: an encoder refusal and a session that
+/// sets no fact are both errors ([SealError], with the verdict). The trace records the run.
 pub fn verify_seal(
     words: &[u32],
     table: &CodeTable,
     plan: &str,
     opts: Opts,
-) -> (Result<Verdict, anyhow::Error>, Trace) {
+) -> (Result<Digest, SealError>, Trace) {
     let mut tr = Trace::default();
     let sess = match codec::encode_session(words, table, plan) {
         Ok(s) => s,
         Err(e) => {
             tr.site = Some(format!("{e}"));
-            return (Err(e), tr);
+            return (Err(SealError::Refused(e)), tr);
         }
     };
-    let v = facts::run_session(table, opts, &sess.fixed, &sess.chunks, &mut tr);
-    (Ok(v), tr)
+    match facts::run_session(table, opts, &sess.fixed, &sess.chunks, &mut tr) {
+        Verdict::Accept { claim } => (Ok(claim), tr),
+        v => (Err(SealError::Rejected(v)), tr),
+    }
 }
 
 /// Runs an encoded session.

@@ -164,3 +164,42 @@ fn provers_refuse_params_other_than_their_info_strings() {
     assert!(!recursion(keccak_as_poseidon2(), StarkParams::V1));
     assert!(!recursion(poseidon2_as_keccak(), StarkParams::K1));
 }
+
+/// A control ID is computed under the protocol its suite pairs with: `compute_control_id` with
+/// the `"keccak-256"` suite gives the k1 code root a Keccak identity stage seal commits to
+/// (`KECCAK_IDENTITY_CONTROL_ID` for identity.zkr), as `compute_control_id_with_params` under
+/// k1 does, and the latter refuses parameters that do not pair with the suite.
+#[test]
+fn control_ids_follow_the_suites_protocol() {
+    use crate::{
+        control_id_keccak256::{KECCAK_IDENTITY_CONTROL_ID, KECCAK_IDENTITY_PO2},
+        prove::zkr::get_zkr,
+    };
+
+    let program = get_zkr("identity.zkr", KECCAK_IDENTITY_PO2).unwrap();
+    assert_eq!(
+        program.compute_control_id(keccak()).unwrap(),
+        KECCAK_IDENTITY_CONTROL_ID
+    );
+    assert_eq!(
+        program
+            .compute_control_id_with_params(keccak(), &StarkParams::K1)
+            .unwrap(),
+        KECCAK_IDENTITY_CONTROL_ID
+    );
+    for (suite, params) in [
+        (keccak(), StarkParams::V1),
+        (poseidon2(), StarkParams::K1),
+        (keccak_as_poseidon2(), StarkParams::V1),
+        (poseidon2_as_keccak(), StarkParams::K1),
+    ] {
+        let name = suite.name.clone();
+        assert!(
+            program
+                .compute_control_id_with_params(suite, &params)
+                .is_err(),
+            "{name} under {}",
+            params.info
+        );
+    }
+}

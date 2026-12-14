@@ -579,9 +579,14 @@ fn check_identity_keccak_inner(
 /// The seal of a Keccak identity stage receipt as bytes (its words, little-endian), the form an
 /// on-chain verifier reads: [KECCAK_IDENTITY_SEAL_BYTES] bytes. Fails for a receipt not marked
 /// as that stage's (another hash function, or verifier parameters other than
-/// [SuccinctReceiptVerifierParameters::keccak_identity]'s) or a seal of another length. It does
-/// not verify the seal: verify the receipt under [crate::VerifierContext::keccak_identity]
-/// first.
+/// [SuccinctReceiptVerifierParameters::keccak_identity]'s) or a seal of another length.
+///
+/// It reads only those labels: it neither verifies the seal nor compares the seal's statement
+/// with `receipt.claim`. The receipt's claim field is a label, and the bytes can prove another
+/// claim than it says; what the seal proves is its statement, which is what a verifier checks
+/// and what a fact is written for. Verify the receipt under
+/// [crate::VerifierContext::keccak_identity] first (that compares the two), or verify the bytes
+/// with [crate::verify_keccak_identity_seal], which returns the claim digest they prove.
 pub fn keccak_seal_bytes<Claim>(receipt: &SuccinctReceipt<Claim>) -> Result<Vec<u8>> {
     ensure!(
         receipt.hashfn == "keccak-256"

@@ -55,8 +55,8 @@ pub use self::{
     composite::{CompositeReceipt, CompositeReceiptVerifierParameters},
     segment::{SegmentReceipt, SegmentReceiptVerifierParameters},
     succinct::{
-        check_keccak_identity_code, check_keccak_identity_seal_code, SuccinctReceipt,
-        SuccinctReceiptVerifierParameters,
+        check_keccak_identity_code, check_keccak_identity_seal_code, verify_keccak_identity_seal,
+        SuccinctReceipt, SuccinctReceiptVerifierParameters,
     },
 };
 

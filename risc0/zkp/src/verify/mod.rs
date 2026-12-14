@@ -636,10 +636,12 @@ where
 /// `check_code(po2, code_root)` is the caller's check of the seal's po2 and code root; the
 /// verifier bounds the po2 only by [StarkParams::max_po2]. Under [StarkParams::K1] it must pin
 /// the Keccak identity stage's control ID, its po2 (17) and the control inclusion proof's shape
-/// and root, as risc0-zkvm's `check_keccak_identity_code` does (`check_keccak_identity_seal_code`
-/// for a seal alone, which a watcher can pass here as is); a check of the control ID alone lets
-/// a seal of the stage's code root at another po2 through to the query proof of work. The
-/// statement (the seal's output) is the caller's to check after this returns.
+/// and root, as risc0-zkvm's `check_keccak_identity_code` does; a check of the control ID alone
+/// lets a seal of the stage's code root at another po2 through to the query proof of work. The
+/// statement (the seal's output) is the caller's to check after this returns: a k1 seal that
+/// passes here can still state another inner control root. To verify a Keccak identity stage
+/// seal on its own, use risc0-zkvm's `verify_keccak_identity_seal`, which checks the code and
+/// the statement and returns the proven claim digest.
 pub fn verify_with_params<F, C, CheckCode>(
     params: &StarkParams,
     circuit: &C,

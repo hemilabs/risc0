@@ -165,9 +165,18 @@ impl Default for Opts {
 }
 
 /// What `openSession`'s transcript replay drew (plus the PoW states, for re-grinding).
+///
+/// It is a replay of the fixed part, not a verdict: its proofs of work are checked (unless
+/// ablated), but nothing in it is proven until the session's 17 queries verify.
 #[derive(Clone, Debug)]
 pub struct Transcript {
+    /// The statement words: `out[0, 2, .., 14]` the inserted inner control root, the odd words
+    /// of `out[0..16]` as the fixed part sends them (checked below P only; identity.zkr
+    /// constrains them to zero, so an honest seal has zeros there), `out[16..32]` the claim's
+    /// half-words.
     pub outw: [u32; 32],
+    /// The claim digest the fixed part states: unproven, as `SessionOpened`'s and
+    /// [Session::stated_claim]'s. A fact ([Facts::verified_at]) is the only proof signal.
     pub claim: Digest,
     pub roots: [Digest; 4],
     pub mix: Vec<Fp>,
@@ -208,7 +217,8 @@ pub fn root_words() -> [u32; 8] {
 }
 
 /// `RiscZeroStarkFacts._transcript`: the statement and the transcript over the fixed part (its
-/// length already checked). Every failing check reverts in this order.
+/// length already checked). Every failing check reverts in this order. Its [Transcript::claim]
+/// is the claim the fixed part states, not one it proves.
 pub fn transcript(fp: &[u8], o: &Opts, tr: &mut Trace) -> Result<Transcript, Revert> {
     // Statement: even out[0..16] inserted, odd ones sent (< P), out[16..32] half-words.
     let mut outw = [0u32; 32];

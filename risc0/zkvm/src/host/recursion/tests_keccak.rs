@@ -1003,6 +1003,9 @@ fn model_code_table() -> risc0_evm_model::table::CodeTable {
     risc0_evm_model::table::CodeTable::from_level16(&bytes).unwrap()
 }
 
+/// [model_code_table], computed once per test binary.
+static MODEL_TABLE: LazyLock<risc0_evm_model::table::CodeTable> = LazyLock::new(model_code_table);
+
 /// The verifier model (risc0-evm-model, the Rust mirror of the Solidity verifier) on the
 /// replayed seal: the encoded session is accepted for the receipt's claim under both chunk plans,
 /// and a wrong nonce at each proof-of-work site is refused at that site's check
@@ -1017,16 +1020,16 @@ fn test_model_verdicts_on_the_replayed_seal() {
         verify_session,
     };
 
-    let table = model_code_table();
+    let table = &*MODEL_TABLE;
     let claim: [u8; 32] = REPLAYED.claim.digest().as_bytes().try_into().unwrap();
     for plan in ["unbound", "bound"] {
-        let sess = encode_session(&REPLAYED.seal, &table, plan).unwrap();
-        let (verdict, _) = verify_session(&sess, &table, Opts::default());
+        let sess = encode_session(&REPLAYED.seal, table, plan).unwrap();
+        let (verdict, _) = verify_session(&sess, table, Opts::default());
         assert_eq!(verdict, Verdict::Accept { claim }, "{plan} plan");
     }
     // The same wrong nonces as test_identity_keccak_rejects_wrong_nonces (the low word + 1), in
     // the session's fixed part, where each nonce is two big-endian words (high, low).
-    let honest = encode_session(&REPLAYED.seal, &table, "bound").unwrap();
+    let honest = encode_session(&REPLAYED.seal, table, "bound").unwrap();
     for (i, (site, at)) in [("A", O_NA), ("B", O_NB), ("query", O_NQ)]
         .into_iter()
         .enumerate()
@@ -1035,7 +1038,7 @@ fn test_model_verdicts_on_the_replayed_seal() {
         let lo = &mut sess.fixed[at + 4..at + 8];
         let word = u32::from_be_bytes(lo.try_into().unwrap()) + 1;
         lo.copy_from_slice(&word.to_be_bytes());
-        let (verdict, _) = verify_session(&sess, &table, Opts::default());
+        let (verdict, _) = verify_session(&sess, table, Opts::default());
         println!("site {site}: model {}", verdict.site());
         assert_eq!(
             verdict.site(),
@@ -1043,6 +1046,198 @@ fn test_model_verdicts_on_the_replayed_seal() {
             "{site}"
         );
     }
+}
+
+/// Round 3's seal-level vectors (proved with public APIs, every proof of work ground for real):
+/// identity.zkr under k1 over a control tree of the default IDs plus one more (its statement
+/// names that tree's root, not [ALLOWED_CONTROL_ROOT]), and test_recursion_circuit.zkr proved
+/// under k1 at po2 17 over (ALLOWED_CONTROL_ROOT, a digest). LE words, as the replayed seal.
+const OTHER_TREE_SEAL: &[u8] = include_bytes!("testdata/k1-identity-other-control-tree.seal");
+const OTHER_PROGRAM_SEAL: &[u8] = include_bytes!("testdata/k1-test-recursion-circuit.seal");
+
+fn words(bytes: &[u8]) -> Vec<u32> {
+    bytes
+        .chunks_exact(4)
+        .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+        .collect()
+}
+
+/// The inner control root a seal's statement names (the even words of `out[0..16]`).
+fn statement_root(seal: &[u32]) -> Digest {
+    let out: &[risc0_core::field::baby_bear::BabyBearElem] =
+        bytemuck::checked::cast_slice(&seal[..16]);
+    let words: Vec<u32> = out.iter().step_by(2).map(|e| e.as_u32()).collect();
+    Digest::try_from(words).unwrap()
+}
+
+/// The seal-level route, [crate::verify_keccak_identity_seal]: it returns the replayed seal's
+/// claim digest, and refuses round 3's two seals that a seal-level check of the program alone,
+/// or of nothing, accepts: identity.zkr over another control tree (at `statement(root)`, as the
+/// receipt route) and another recursion program proved under k1 (at `control_id`). The second's
+/// code root is what [risc0_circuit_recursion::prove::Program::compute_control_id] gives under
+/// the `"keccak-256"` suite.
+#[test]
+fn test_verify_keccak_identity_seal() {
+    use crate::verify_keccak_identity_seal;
+    use risc0_circuit_recursion::prove::zkr::get_zkr;
+
+    let (res, t) = trace::with_trace(|| verify_keccak_identity_seal(&REPLAYED.seal));
+    assert_eq!(res, Ok(REPLAYED.claim.digest()));
+    assert_eq!(t.site, None);
+    assert_eq!(statement_root(&REPLAYED.seal), ALLOWED_CONTROL_ROOT);
+
+    let suite = KeccakHashSuite::new_suite();
+    let circuit = &risc0_circuit_recursion::CIRCUIT;
+    let seal_code = |seal: &[u32]| {
+        verify_with_params(
+            &StarkParams::K1,
+            circuit,
+            &suite,
+            seal,
+            crate::check_keccak_identity_seal_code,
+        )
+    };
+
+    // identity.zkr over another control tree: the program and every proof of work check out;
+    // only its statement's root differs.
+    let other_tree = words(OTHER_TREE_SEAL);
+    seal_code(&other_tree).unwrap();
+    let root = statement_root(&other_tree);
+    assert_ne!(root, ALLOWED_CONTROL_ROOT);
+    let (res, t) = trace::with_trace(|| verify_keccak_identity_seal(&other_tree));
+    assert_eq!(
+        res,
+        Err(VerificationError::ControlVerificationError { control_id: root })
+    );
+    assert_eq!(t.site.as_deref(), Some("statement(root)"));
+    let mut receipt = REPLAYED.clone();
+    receipt.seal = other_tree;
+    let (res, t) = trace::with_trace(|| {
+        receipt.verify_integrity_with_context(&VerifierContext::keccak_identity())
+    });
+    assert_eq!(
+        res,
+        Err(VerificationError::ControlVerificationError { control_id: root })
+    );
+    assert_eq!(t.site.as_deref(), Some("statement(root)"));
+
+    // Another program under k1: a valid proof (a check_code that accepts any program passes it)
+    // whose statement names ALLOWED_CONTROL_ROOT.
+    let other_program = words(OTHER_PROGRAM_SEAL);
+    verify_with_params(&StarkParams::K1, circuit, &suite, &other_program, |_, _| {
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(statement_root(&other_program), ALLOWED_CONTROL_ROOT);
+    let code_root = get_zkr("test_recursion_circuit.zkr", KECCAK_IDENTITY_PO2)
+        .unwrap()
+        .compute_control_id(KeccakHashSuite::new_suite())
+        .unwrap();
+    let (res, t) = trace::with_trace(|| verify_keccak_identity_seal(&other_program));
+    assert_eq!(
+        res,
+        Err(VerificationError::ControlVerificationError {
+            control_id: code_root
+        })
+    );
+    assert_eq!(t.site.as_deref(), Some("control_id"));
+
+    // Not k1 seals at all.
+    assert!(verify_keccak_identity_seal(&inner().seal).is_err());
+    assert_eq!(
+        verify_keccak_identity_seal(&[]),
+        Err(VerificationError::ReceiptFormatError)
+    );
+}
+
+/// [keccak_seal_bytes] reads the receipt's labels only: for the replayed receipt relabelled with
+/// another claim it still returns the seal's bytes, the receipt route refuses the receipt, and
+/// the bytes verify for the claim the seal proves, not the label.
+#[test]
+fn test_keccak_seal_bytes_reads_labels_only() {
+    let mut relabelled = REPLAYED.clone();
+    let label = digest!("00000000000000000000000000000000000000000000000000000000000000ff");
+    relabelled.claim = MaybePruned::Pruned(label);
+    let bytes = keccak_seal_bytes(&relabelled).unwrap();
+    assert_eq!(
+        relabelled.verify_integrity_with_context(&VerifierContext::keccak_identity()),
+        Err(VerificationError::JournalDigestMismatch)
+    );
+    let proven = crate::verify_keccak_identity_seal(&words(&bytes)).unwrap();
+    assert_eq!(proven, REPLAYED.claim.digest());
+    assert_ne!(proven, label);
+}
+
+/// risc0-evm-model's `verify_seal` returns `Ok` only with the claim whose fact the session set:
+/// a rejected session is an error carrying its verdict, and so is an encoder refusal.
+#[test]
+fn test_model_verify_seal_ok_is_acceptance() {
+    use risc0_evm_model::{facts::Opts, verify_seal, SealError};
+
+    let table = &*MODEL_TABLE;
+    let claim: [u8; 32] = REPLAYED.claim.digest().as_bytes().try_into().unwrap();
+    let (res, _) = verify_seal(&REPLAYED.seal, table, "bound", Opts::default());
+    assert_eq!(res.unwrap(), claim);
+    // The first data-leaf word of query 0 (after the accum and code leaves and their paths), to
+    // another canonical value: the session runs and sets no fact.
+    let mut seal = REPLAYED.seal.clone();
+    let at = FIXED_WORDS + (12 + 17 * 8) + (23 + 17 * 8);
+    seal[at] = if seal[at] == 1 { 2 } else { 1 };
+    let (res, _) = verify_seal(&seal, table, "bound", Opts::default());
+    let err = res.unwrap_err();
+    println!("verify_seal on a changed leaf: {err}");
+    assert!(
+        matches!(&err, SealError::Rejected(v) if v.site().starts_with("verifyQueries")),
+        "{err:?}"
+    );
+    // A word >= P: the encoder refuses it.
+    let mut seal = REPLAYED.seal.clone();
+    seal[at] = risc0_core::field::baby_bear::P;
+    let (res, _) = verify_seal(&seal, table, "bound", Opts::default());
+    let err = res.unwrap_err();
+    assert!(err.refusal().is_some(), "{err:?}");
+    assert!(risc0_evm_model::is_refusal(err.refusal().unwrap()));
+}
+
+/// The claim the model's transcript of a fixed part reads (`Transcript::claim`, as `openSession`
+/// emits it) is stated, not proven: after `openSession` the session states the claim and no
+/// fact exists; the fact is set only once every query has verified.
+#[test]
+fn test_model_transcript_claim_is_stated_not_proven() {
+    use risc0_evm_model::{
+        codec::encode_session,
+        facts::{transcript, Facts, Opts},
+        trace::Trace,
+    };
+
+    let table = &*MODEL_TABLE;
+    let claim: [u8; 32] = REPLAYED.claim.digest().as_bytes().try_into().unwrap();
+    let sess = encode_session(&REPLAYED.seal, table, "unbound").unwrap();
+    let t = transcript(&sess.fixed, &Opts::default(), &mut Trace::default()).unwrap();
+    assert_eq!(t.claim, claim);
+    // The odd words of out[0..16]: identity.zkr constrains them to zero.
+    assert!((0..8).all(|i| t.outw[2 * i + 1] == 0));
+    let mut facts = Facts::new(table);
+    let sid = facts
+        .open_session(&sess.fixed, &mut Trace::default())
+        .unwrap();
+    assert_eq!(facts.session(&sid).unwrap().stated_claim(), claim);
+    assert_eq!(facts.verified_at(&claim), None);
+    let (last, rest) = sess.chunks.split_last().unwrap();
+    for (mask, data) in rest {
+        facts
+            .verify_queries(&sid, *mask, data, &mut Trace::default())
+            .unwrap();
+        assert_eq!(
+            facts.verified_at(&claim),
+            None,
+            "before every query verified"
+        );
+    }
+    facts
+        .verify_queries(&sid, last.0, &last.1, &mut Trace::default())
+        .unwrap();
+    assert!(facts.verified_at(&claim).is_some());
 }
 
 /// `I-POW-R`: a seal whose query nonce has 31 leading zero bits but not 32, with every other

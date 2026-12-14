@@ -299,8 +299,9 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             let v = match v {
-                Ok(v) => v,
-                Err(e) => {
+                Ok(claim) => Verdict::Accept { claim },
+                Err(risc0_evm_model::SealError::Rejected(v)) => v,
+                Err(risc0_evm_model::SealError::Refused(e)) => {
                     if cmd == "ffi-verify" {
                         bail!("{e}");
                     }

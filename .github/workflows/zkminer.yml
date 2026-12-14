@@ -95,7 +95,7 @@ jobs:
         # to the golden ones.
         if: ${{ !cancelled() }}
         run: >-
-          bash ./.github/scripts/cargo-test-expect.sh src/lib.rs=6 --
+          bash ./.github/scripts/cargo-test-expect.sh src/lib.rs=7 --
           -p risc0-circuit-recursion --lib -- prove::params_tests prove::seal_tests
       - name: Keccak identity stage seals (risc0-zkvm)
         # Replayed k1 proofs (recorded query nonces): accepted under
@@ -105,7 +105,7 @@ jobs:
         # seals at their sites; and the receipt-level tests (inclusion proofs, contexts).
         if: ${{ !cancelled() }}
         run: >-
-          bash ./.github/scripts/cargo-test-expect.sh src/lib.rs=43 --
+          bash ./.github/scripts/cargo-test-expect.sh src/lib.rs=47 --
           -p risc0-zkvm --features prove --lib -- tests_keccak receipt:: --test-threads=2
       - name: Receipt trace sites and the Keccak context (risc0-zkvm integration tests)
         # The receipt-level trace sites without risc0-zkvm's own trace feature, and

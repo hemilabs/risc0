@@ -105,9 +105,10 @@ impl StarkParams {
     /// These parameters bound a seal's po2 only by [Self::max_po2] (23): a verifier of k1 seals
     /// ([crate::verify::verify_with_params]) must give a `check_code` that pins the stage's
     /// control ID, its po2 (17) and the control inclusion proof (index 0, 8 siblings, the
-    /// stage's control root), as risc0-zkvm's `check_keccak_identity_code` does (and
-    /// `check_keccak_identity_seal_code` for a seal alone). A check of the control ID alone lets
-    /// a seal of the stage's code root at another po2 through to the query proof of work.
+    /// stage's control root), as risc0-zkvm's `check_keccak_identity_code` does, and then check
+    /// the statement (the inner control root). A check of the control ID alone lets a seal of
+    /// the stage's code root at another po2 through to the query proof of work. risc0-zkvm's
+    /// `verify_keccak_identity_seal` does all of it for a seal alone.
     pub const K1: Self = Self {
         info: K1_PROOF_SYSTEM_INFO,
         lde_inv_rate: 16,

@@ -189,8 +189,8 @@ pub use self::{
         Unknown,
     },
     receipt::{
-        check_keccak_identity_code, check_keccak_identity_seal_code, AssumptionReceipt,
-        CompositeReceipt, CompositeReceiptVerifierParameters, FakeReceipt,
+        check_keccak_identity_code, check_keccak_identity_seal_code, verify_keccak_identity_seal,
+        AssumptionReceipt, CompositeReceipt, CompositeReceiptVerifierParameters, FakeReceipt,
         GenericReceipt, Groth16Receipt, Groth16ReceiptVerifierParameters, InnerAssumptionReceipt,
         InnerReceipt, Journal, Receipt, ReceiptMetadata, SegmentReceipt,
         SegmentReceiptVerifierParameters, SuccinctReceipt, SuccinctReceiptVerifierParameters,

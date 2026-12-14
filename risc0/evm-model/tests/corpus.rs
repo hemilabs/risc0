@@ -25,7 +25,7 @@ use risc0_evm_model::{
     facts::{Opts, Verdict},
     is_refusal,
     seal::words_of,
-    verify_seal, verify_session,
+    verify_seal, verify_session, SealError,
 };
 use risc0_zkvm::sha::Digestible;
 
@@ -41,14 +41,8 @@ fn accepts_real_seals() {
         let claim = c.receipt.claim.digest();
         for plan in ["unbound", "bound", "all"] {
             let (v, _) = verify_seal(&c.words, &table, plan, Opts::default());
-            assert_eq!(
-                v.unwrap(),
-                Verdict::Accept {
-                    claim: claim.as_bytes().try_into().unwrap()
-                },
-                "{} {plan}",
-                c.name
-            );
+            let want: [u8; 32] = claim.as_bytes().try_into().unwrap();
+            assert_eq!(v.unwrap(), want, "{} {plan}", c.name);
             let s = encode_session(&c.words, &table, plan).unwrap();
             assert_eq!(
                 decode_session(&s.fixed, &s.chunks, &table)
@@ -89,7 +83,7 @@ fn trace_matches_rust() {
         let (site, rt) = rust_verdict(&c.receipt, &c.words, false);
         assert_eq!(site, "accept", "{}", c.name);
         let (v, mt) = verify_seal(&c.words, &table, "unbound", Opts::default());
-        assert!(matches!(v.unwrap(), Verdict::Accept { .. }));
+        v.unwrap();
         let (r, m) = (trace_map(&rt.values), trace_map(&mt.values));
         assert_eq!(
             r.keys().collect::<Vec<_>>(),
@@ -156,6 +150,7 @@ fn rejects_injected_seals() {
                 let (v, _) = verify_seal(&words, &table, "unbound", Opts::default());
                 let v = if withheld_repeats {
                     let e = v.unwrap_err();
+                    let e = e.refusal().expect("an encoder refusal");
                     assert!(
                         e.downcast_ref::<WithheldPositionRepeats>().is_some() && is_refusal(&e),
                         "{name}: the unbound plan refuses it: {e}"
@@ -165,7 +160,13 @@ fn rejects_injected_seals() {
                 } else {
                     v
                 };
-                assert_eq!(v.unwrap().site(), model_want, "{name}: model on the seal");
+                // Ok only on acceptance; a rejected session's verdict is the error.
+                let site = match v {
+                    Ok(_) => "accept".to_string(),
+                    Err(SealError::Rejected(v)) => v.site(),
+                    Err(SealError::Refused(e)) => panic!("{name}: refused: {e}"),
+                };
+                assert_eq!(site, model_want, "{name}: model on the seal");
                 every_query(&table, &words, name, model_want);
             }
         } else {
