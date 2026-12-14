@@ -335,8 +335,11 @@ impl Prover {
     }
 
     /// Start that query proof-of-work search at nonce `start` instead of 0 (in nonce order,
-    /// wrapping mod P in the high word): another start gives another valid nonce and other query
-    /// positions (App. B.5's card blocks, App. E.2's re-grind, App. F.3's `I-DUP`).
+    /// wrapping mod P in the high word). It only steers the search (see
+    /// `risc0_zkp::prove::Prover::set_query_pow_start`): a start past the previous nonce gives
+    /// another valid nonce and other query positions (App. B.5's card blocks, App. E.2's
+    /// re-grind, App. F.3's `I-DUP`), but any start up to the first valid nonce gives that one,
+    /// and a grinder's valid nonce before the start is taken as it is.
     pub fn set_query_pow_start(&mut self, start: u64) {
         self.query_pow_start = start;
     }

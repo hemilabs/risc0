@@ -42,6 +42,22 @@ macro_rules! trace_fail {
     };
 }
 
+/// Names `site` as the failing check in the verifier's trace ([trace], feature `trace` of this
+/// crate) when one is being recorded; a no-op without the feature. For checks above this crate
+/// (the zkVM's receipt checks: `params`, `suite`, `statement(...)`), so they are named whenever
+/// this crate's `trace` is on, whatever the caller's own features.
+pub fn trace_fail_site(site: &'static str) {
+    let _ = site;
+    trace_fail!(site.into());
+}
+
+/// Records the value `value()` under `key` in the verifier's trace when one is being recorded
+/// ([trace_fail_site]'s companion; `value` runs only then).
+pub fn trace_value_with(key: &'static str, value: impl FnOnce() -> alloc::string::String) {
+    let _ = (key, &value);
+    trace_value!(key, value());
+}
+
 mod fri;
 mod merkle;
 mod read_iop;

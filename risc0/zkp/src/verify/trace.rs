@@ -42,7 +42,9 @@
 //! fold against round r's leaf), `final(q)` (the last fold against the final polynomial) and, in
 //! the zkVM's receipt check, `statement(root)`, `statement(half)` and `statement(claim)`. The
 //! first failing check is the site; checks are named where they fail, so a read error inside an
-//! opening is `format`.
+//! opening is `format`. The zkVM's receipt-level sites go through
+//! [super::trace_fail_site], so this crate's `trace` feature alone names them, whatever the
+//! zkVM's own features.
 
 use alloc::{
     format,

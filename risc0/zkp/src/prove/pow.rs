@@ -20,9 +20,10 @@
 //! from a start, skipping every `lo ≥ P` and wrapping from the last high word (P − 1) to 0.
 //!
 //! The query site's search goes to a caller-supplied [PowGrinder] (for example a GPU kernel),
-//! from a start the caller chooses (`Prover::set_query_pow_start`, 0 by default); the prover
-//! re-checks its nonce and falls back to [CpuPowGrinder] from the same start when it is missing
-//! or wrong. Sites A and B (8 bits) always use [grind_cpu] from 0.
+//! from a start the caller chooses (`Prover::set_query_pow_start`, 0 by default, passed on
+//! unreduced); the prover re-checks its nonce (any valid nonce is taken, before the start too)
+//! and falls back to [CpuPowGrinder] from the same start when it is missing or wrong. Sites A
+//! and B (8 bits) always use [grind_cpu] from 0.
 
 use risc0_core::field::baby_bear::P;
 
@@ -31,8 +32,11 @@ use crate::core::hash::keccak::{pow_ok, pow_valid, TAG_POW};
 /// A proof-of-work search. Implementations may run anywhere (a GPU, another process); the prover
 /// re-checks what they return.
 pub trait PowGrinder: Send + Sync {
-    /// A valid nonce for state `state` and `bits` bits at or after `start` (in nonce order,
-    /// wrapping mod P in the high word), or `None` to let the prover search on its CPU.
+    /// A valid nonce for state `state` and `bits` bits, searched from `start` (in nonce order,
+    /// wrapping mod P in the high word), or `None` to let the prover search on its CPU. `start`
+    /// arrives as the caller set it, unreduced (its high word may be P or more: reduce it mod P
+    /// as [grind_cpu] does). The prover takes any valid nonce, even one before the start; the
+    /// start only steers the search.
     fn grind(&self, state: &[u8; 32], bits: u32, start: u64) -> Option<u64>;
 }
 

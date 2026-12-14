@@ -185,9 +185,12 @@ impl<'a, H: Hal> Prover<'a, H> {
     }
 
     /// Start the query proof-of-work search at nonce `start` (in nonce order, wrapping mod P in
-    /// the high word) instead of 0, the default: the grinder, or the CPU fallback, returns the
-    /// first valid nonce from there, so another start gives another valid nonce and other query
-    /// positions. Sites A and B always search from 0.
+    /// the high word) instead of 0, the default. The start only steers the search: the grinder
+    /// receives `start` as given (unreduced), and the prover takes any valid nonce it returns,
+    /// even one before the start; the CPU fallback returns the first valid nonce at or after the
+    /// start. Every start up to the first valid nonce gives that nonce, so a start past the
+    /// previous nonce gives another valid nonce (and other query positions). Sites A and B
+    /// always search from 0.
     pub fn set_query_pow_start(&mut self, start: u64) {
         self.query_pow_start = start;
     }

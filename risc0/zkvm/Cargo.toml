@@ -205,8 +205,9 @@ intel = [
 ]
 default = ["client", "bonsai"]
 r0vm-ver-compat = []
-# Test hook: risc0_zkp's verifier trace, with the succinct receipt's statement checks named
-# (`statement(root)`, `statement(half)`, `statement(claim)`). Off in every release build.
+# Test hook: risc0_zkp's verifier trace (the receipt-level sites `params`, `suite` and
+# `statement(...)` are named whenever risc0-zkp's `trace` is on, as with this feature). Off in
+# every release build.
 trace = ["risc0-zkp/trace", "std"]
 disable-dev-mode = []
 # This flag uses the docker environment to build test guests such as multi-test

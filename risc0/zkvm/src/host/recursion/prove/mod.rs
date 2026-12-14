@@ -444,8 +444,12 @@ pub fn identity_keccak_with_grinder(
 }
 
 /// [identity_keccak_with_grinder], with the query proof-of-work search starting at nonce
-/// `query_pow_start` (in nonce order, wrapping mod P in the high word) instead of 0: another
-/// start gives another valid nonce, other query positions and another seal of the same claim.
+/// `query_pow_start` (in nonce order, wrapping mod P in the high word) instead of 0. The start
+/// only steers the search: the grinder receives it unreduced, any valid nonce the grinder returns
+/// is taken (even one before the start), and the CPU search returns the first valid nonce at or
+/// after it. So every start up to the first valid nonce gives the same seal, and a start past
+/// the previous nonce gives another valid nonce, other query positions and another seal of the
+/// same claim.
 pub fn identity_keccak_with_pow_start(
     inner: &SuccinctReceipt<ReceiptClaim>,
     grinder: Option<Arc<dyn PowGrinder>>,
