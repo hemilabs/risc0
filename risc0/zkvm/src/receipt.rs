@@ -946,17 +946,19 @@ impl VerifierContext {
         ])
     }
 
-    /// The default context, also holding the `"keccak-256"` suite, whose succinct receipts are
-    /// the Keccak identity stage's ([SuccinctReceiptVerifierParameters::keccak_identity]). The
-    /// default context rejects those receipts, and this one rejects every other succinct receipt.
+    /// A context that verifies only the Keccak identity stage's succinct receipts
+    /// ([SuccinctReceiptVerifierParameters::keccak_identity]): built from [Self::empty], it holds
+    /// only the `"keccak-256"` suite and those succinct parameters, no segment or Groth16
+    /// parameters, and dev mode off whatever `RISC0_DEV_MODE` says. It rejects every other
+    /// receipt: other succinct receipts, segment and composite receipts, Groth16 receipts and
+    /// fake receipts. The default context rejects the Keccak identity stage's receipts.
     pub fn keccak_identity() -> Self {
-        let mut suites = Self::default_hash_suites();
-        suites.insert(KECCAK_SUITE_NAME.into(), KeccakHashSuite::new_suite());
-        Self {
-            suites,
-            succinct_verifier_parameters: Some(SuccinctReceiptVerifierParameters::keccak_identity()),
-            ..Self::default()
-        }
+        Self::empty()
+            .with_suites(BTreeMap::from([(
+                KECCAK_SUITE_NAME.into(),
+                KeccakHashSuite::new_suite(),
+            )]))
+            .with_succinct_verifier_parameters(SuccinctReceiptVerifierParameters::keccak_identity())
     }
 
     /// Construct a verifier context that will accept receipts with control any of the default
@@ -1072,6 +1074,69 @@ mod tests {
 
     const TEST_JOURNAL_A: &[u8] = &[1, 2, 3];
     const TEST_JOURNAL_B: &[u8] = &[4, 5, 6];
+
+    /// The Keccak identity stage's context holds only the `"keccak-256"` suite and that
+    /// stage's succinct parameters, with dev mode off, so it rejects fake, Groth16 and
+    /// composite receipts (`tests/keccak_identity_context.rs` repeats this with
+    /// `RISC0_DEV_MODE=1` in its own process).
+    #[test]
+    fn keccak_identity_context_holds_only_the_keccak_stage() {
+        use crate::{
+            receipt::{CompositeReceipt, Groth16Receipt, SegmentReceipt},
+            sha::Digestible,
+            Groth16ReceiptVerifierParameters, SegmentReceiptVerifierParameters,
+            SuccinctReceiptVerifierParameters,
+        };
+
+        let ctx = VerifierContext::keccak_identity();
+        assert_eq!(ctx.suites.keys().collect::<Vec<_>>(), ["keccak-256"]);
+        assert!(ctx.segment_verifier_parameters.is_none());
+        assert!(ctx.groth16_verifier_parameters.is_none());
+        assert_eq!(
+            ctx.succinct_verifier_parameters,
+            Some(SuccinctReceiptVerifierParameters::keccak_identity())
+        );
+        assert!(!ctx.dev_mode());
+        assert!(ctx.composite_verifier_parameters().is_none());
+
+        let image_id = Digest::ZERO;
+        let claim = ReceiptClaim::ok(image_id, TEST_JOURNAL_A.to_vec());
+        let verify = |inner: InnerReceipt| {
+            Receipt::new(inner, TEST_JOURNAL_A.to_vec()).verify_with_context(&ctx, image_id)
+        };
+        assert_eq!(
+            verify(InnerReceipt::Fake(FakeReceipt::new(claim.clone()))),
+            Err(VerificationError::InvalidProof)
+        );
+        let groth16 = Groth16Receipt::new(
+            vec![0; 256],
+            claim.clone().into(),
+            Groth16ReceiptVerifierParameters::default().digest(),
+        );
+        assert_eq!(
+            verify(InnerReceipt::Groth16(groth16)),
+            Err(VerificationError::VerifierParametersMissing)
+        );
+        let segment = SegmentReceipt {
+            seal: vec![0; 16],
+            index: 0,
+            hashfn: "poseidon2".into(),
+            verifier_parameters: SegmentReceiptVerifierParameters::default().digest(),
+            claim,
+        };
+        let composite = CompositeReceipt {
+            segments: vec![segment],
+            assumption_receipts: vec![],
+            verifier_parameters: VerifierContext::default()
+                .composite_verifier_parameters()
+                .unwrap()
+                .digest(),
+        };
+        assert_eq!(
+            verify(InnerReceipt::Composite(composite)),
+            Err(VerificationError::VerifierParametersMissing)
+        );
+    }
 
     #[test]
     fn mangled_version_info_should_error() {
