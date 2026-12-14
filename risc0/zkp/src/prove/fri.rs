@@ -110,12 +110,14 @@ pub fn fri_prove<H: Hal, F>(
     let arities = params.fri_round_arities(coeffs.size() / ext_size);
     let mut rounds = Vec::with_capacity(arities.len());
     let mut coeffs = coeffs.clone();
-    for (_r, arity) in arities.into_iter().enumerate() {
+    for (round, arity) in arities.into_iter().enumerate() {
+        #[cfg(not(feature = "fault-injection"))]
+        let _ = round;
         // I-DEEP (round 0), I-FOLD-r: this round's polynomial plus a random one of lower degree.
         #[cfg(feature = "fault-injection")]
         coeffs.view_mut(|v| {
             use crate::fault::{perturb, Injection};
-            let which = match _r {
+            let which = match round {
                 0 => Injection::Deep,
                 r => Injection::Fold(r),
             };

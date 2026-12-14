@@ -493,6 +493,8 @@ fn leaf_hash(bytes: &[u8]) -> Digest {
 
 /// `RiscZeroQueryMerkle.verify`: code paths (5 levels) to the level-16 table, then each non-code
 /// tree's multiproof, then exact stream consumption. Returns each query's 6 top-layer nodes.
+// The loops follow the contract's index loops.
+#[allow(clippy::needless_range_loop)]
 pub fn merkle(pos: &[u32], table: &CodeTable, data: &[u8]) -> Result<Vec<[Digest; 6]>, Revert> {
     let n = pos.len();
     if data.len() < n * MIN_CHUNK_PER_QUERY {
@@ -586,6 +588,8 @@ pub struct Sess {
 /// `RiscZeroQueryDeepFri.run`: per masked query (slot order) decode its leaves (range checks),
 /// the DEEP value, then each FRI round's leaf, check and fold; returns the final goals.
 /// `queries` are the masked queries' indices (for the trace).
+// The loops follow the contract's index loops.
+#[allow(clippy::needless_range_loop)]
 pub fn deep_fri(
     sess: &Sess,
     pos: &[u32],

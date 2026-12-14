@@ -124,7 +124,7 @@ impl Ext {
     }
 
     pub fn from_u32s(v: [u32; 4]) -> Self {
-        Ext(v.map(|x| Fp(x)))
+        Ext(v.map(Fp))
     }
 
     /// The basis element x^k.

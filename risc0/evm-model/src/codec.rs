@@ -123,8 +123,8 @@ fn pack_short(vals: &[u32], short: Option<(usize, usize, usize)>) -> Result<Vec<
 pub fn encode_fixed(s: &Seal, table: &CodeTable, force: &Force) -> Result<Vec<u8>, Refusal> {
     let rw = root_words();
     if !force.any_root {
-        for i in 0..8 {
-            if s.out[2 * i] != mont_encode(rw[i]) {
+        for (i, w) in rw.iter().enumerate() {
+            if s.out[2 * i] != mont_encode(*w) {
                 refuse!("out[{}] is not ALLOWED_CONTROL_ROOT's word", 2 * i);
             }
         }

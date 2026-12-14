@@ -1292,7 +1292,7 @@ fn test_identity_keccak_query_pow_start() {
     assert_eq!(seal.len(), honest.len());
     let nonce = ((seal[NONCE_QUERY] as u64) << 32) | seal[NONCE_QUERY + 1] as u64;
     assert_eq!(nonce, QUERY_NONCE_2);
-    assert!(QUERY_NONCE_2 > QUERY_NONCE);
+    const _: () = assert!(QUERY_NONCE_2 > QUERY_NONCE);
     // Everything before the query nonce is the replayed seal's; the queries open other rows.
     assert_eq!(seal[..NONCE_QUERY], honest[..NONCE_QUERY]);
     let differing = (0..17)

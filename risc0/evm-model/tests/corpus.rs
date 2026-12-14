@@ -152,7 +152,7 @@ fn rejects_injected_seals() {
                     let e = v.unwrap_err();
                     let e = e.refusal().expect("an encoder refusal");
                     assert!(
-                        e.downcast_ref::<WithheldPositionRepeats>().is_some() && is_refusal(&e),
+                        e.downcast_ref::<WithheldPositionRepeats>().is_some() && is_refusal(e),
                         "{name}: the unbound plan refuses it: {e}"
                     );
                     println!("{name}: unbound plan refused ({e})");

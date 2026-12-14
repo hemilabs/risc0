@@ -69,7 +69,7 @@ fn words_of_digests(ds: &[Digest]) -> Vec<u32> {
 
 /// LE bytes → words (the length must be a multiple of 4).
 pub fn words_of(bytes: &[u8]) -> Option<Vec<u32>> {
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return None;
     }
     Some(

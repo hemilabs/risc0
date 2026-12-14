@@ -74,9 +74,9 @@ impl Limb {
     pub fn mul_add(&self, m: u64, a: u64) -> Self {
         let mut out = [0u64; 4];
         let mut carry = a as u128;
-        for i in 0..4 {
-            let t = self.0[i] as u128 * m as u128 + carry;
-            out[i] = t as u64;
+        for (o, limb) in out.iter_mut().zip(self.0) {
+            let t = limb as u128 * m as u128 + carry;
+            *o = t as u64;
             carry = t >> 64;
         }
         assert_eq!(carry, 0, "limb overflow");

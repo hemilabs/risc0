@@ -187,15 +187,15 @@ fn read_dir(dir: &Path) -> Result<Session> {
     })
 }
 
+/// What [force] gives: the session, the re-ground PoW sites (site, nonce), and the Rust seal of a
+/// case that changes it.
+#[cfg(feature = "test-hooks")]
+type Forced = (Session, Vec<(usize, u64)>, Option<Vec<u32>>);
+
 /// An encoding-level negative of App. F.3 for `seal`: the forced encoding and the PoW sites
 /// re-ground after the change.
 #[cfg(feature = "test-hooks")]
-fn force(
-    words: &[u32],
-    case: &str,
-    table: &CodeTable,
-    regrind: bool,
-) -> Result<(Session, Vec<(usize, u64)>, Option<Vec<u32>>)> {
+fn force(words: &[u32], case: &str, table: &CodeTable, regrind: bool) -> Result<Forced> {
     let mut s = Seal::parse(words).context("seal length")?;
     let mut f = Force::default();
     let mut opts = Opts::default();
