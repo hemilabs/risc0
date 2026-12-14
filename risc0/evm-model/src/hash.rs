@@ -132,6 +132,11 @@ impl Limb {
 /// The pack form (R1.1): each full group of 8 canonical values as the 31-byte big-endian
 /// Σⱼ e₈ₗ₊ⱼ·Pʲ, the rest as big-endian u32s.
 pub fn pack(vals: &[u32]) -> Vec<u8> {
+    // A value ≥ P would pack as another slice's (the encoder refuses those words first).
+    assert!(
+        vals.iter().all(|&v| v < P),
+        "hash::pack: a value is not below P"
+    );
     let mut out = Vec::with_capacity(vals.len() / 8 * 31 + vals.len() % 8 * 4);
     let full = vals.len() / 8;
     for g in 0..full {

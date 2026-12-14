@@ -228,3 +228,20 @@ fn nonce_words_below_p() {
     assert!(!pow_ok(&[0x80; 32], 1));
     assert!(pow_ok(&[0x7f; 32], 1));
 }
+
+/// A value ≥ P is refused, in a full group and in the remainder: `P + v` would pack as `v` does
+/// and alias another slice (the hash functions pass canonical values only).
+#[test]
+fn pack_refuses_noncanonical_values() {
+    let refused = |vals: &[u32]| {
+        std::panic::catch_unwind(|| {
+            let mut out = Vec::new();
+            pack(vals, &mut out);
+        })
+        .is_err()
+    };
+    assert!(!refused(&[P - 1; 9]));
+    assert!(refused(&[0, 0, 0, 0, 0, 0, 0, P]));
+    assert!(refused(&[1, 2, 3, 4, 5, 6, 7, 8, P + 5]));
+    assert!(refused(&[u32::MAX]));
+}

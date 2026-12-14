@@ -88,7 +88,19 @@ pub fn keccak256(msg: &[u8]) -> [u8; 32] {
 
 /// The packing of [HashFn::hash_elem_slice]: canonical values in order, each full group of 8 as
 /// the 31-byte big-endian `Σⱼ e₈ₗ₊ⱼ·Pʲ` (< P⁸ < 2²⁴⁸), the r < 8 left over as big-endian u32s.
+///
+/// # Panics
+///
+/// On a value that is not canonical (≥ P): its packing would equal another slice's.
 pub fn pack(vals: &[u32], out: &mut Vec<u8>) {
+    if let Some(v) = vals.iter().find(|&&v| v >= P) {
+        panic!("keccak::pack: value {v} is not below P");
+    }
+    pack_canonical(vals, out)
+}
+
+/// [pack] of values the caller has made canonical (the hash functions' `as_u32` decodes).
+fn pack_canonical(vals: &[u32], out: &mut Vec<u8>) {
     let p = P as u128;
     let mut groups = vals.chunks_exact(8);
     for g in &mut groups {
@@ -116,10 +128,11 @@ pub fn pack(vals: &[u32], out: &mut Vec<u8>) {
     }
 }
 
+/// The hash of canonical values (the callers decode field elements with `as_u32`).
 fn hash_canonical(vals: &[u32]) -> Digest {
     let mut buf = Vec::with_capacity(1 + 31 * (vals.len() / 8) + 4 * 7);
     buf.push(TAG_ELEMS);
-    pack(vals, &mut buf);
+    pack_canonical(vals, &mut buf);
     Digest::from(keccak256(&buf))
 }
 
