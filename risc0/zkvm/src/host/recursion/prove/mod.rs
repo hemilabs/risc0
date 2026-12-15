@@ -26,7 +26,8 @@ static VERBOSE: LazyLock<bool> = LazyLock::new(|| std::env::var("RISC0_VERBOSE")
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use risc0_binfmt::read_sha_halfs;
 use risc0_circuit_recursion::{
-    control_id::BN254_IDENTITY_CONTROL_ID,
+    control_id::{ALLOWED_CONTROL_ROOT, BN254_IDENTITY_CONTROL_ID},
+    control_id_keccak256::{KECCAK_IDENTITY_CONTROL_ID, KECCAK_IDENTITY_CONTROL_ROOT},
     prove::{DigestKind, RecursionReceipt},
     CircuitImpl,
 };
@@ -38,6 +39,7 @@ use risc0_zkp::{
         hash::{hash_suite_from_name, poseidon2::Poseidon2HashSuite},
     },
     field::baby_bear::BabyBearElem,
+    prove::pow::PowGrinder,
     verify::ReadIOP,
 };
 
@@ -48,7 +50,7 @@ use crate::{
         Unknown,
     },
     receipt::{
-        merkle::{MerkleGroup, MerkleProof},
+        merkle::{MerkleGroup, MerkleProof, ALLOWED_CODE_MERKLE_DEPTH},
         SegmentReceipt, SuccinctReceipt, SuccinctReceiptVerifierParameters,
     },
     sha::Digestible,
@@ -417,6 +419,191 @@ pub fn identity_p254(
     })
 }
 
+/// Bytes of a Keccak identity stage seal (15,308 fixed + 17 queries × 4,428).
+pub const KECCAK_IDENTITY_SEAL_BYTES: usize = 90_584;
+
+/// Re-prove a Poseidon2 succinct receipt of the default control root with the Keccak identity
+/// stage: `identity.zkr` at po2 17 under the `"keccak-256"` suite and `RISC0_STARK:k1__`
+/// (rate 1/16, 17 queries, a 32-bit query proof of work, FRI arities 16, 16, 8), on the CPU. The
+/// claim is unchanged; the receipt verifies under [crate::VerifierContext::keccak_identity].
+/// The query proof of work is ground on the CPU ([identity_keccak_with_grinder] takes another
+/// grinder).
+pub fn identity_keccak(
+    inner: &SuccinctReceipt<ReceiptClaim>,
+) -> Result<SuccinctReceipt<ReceiptClaim>> {
+    identity_keccak_with_grinder(inner, None)
+}
+
+/// [identity_keccak], with the query proof of work searched by `grinder` (re-checked; the CPU
+/// grinder runs when it returns nothing or an invalid nonce).
+pub fn identity_keccak_with_grinder(
+    inner: &SuccinctReceipt<ReceiptClaim>,
+    grinder: Option<Arc<dyn PowGrinder>>,
+) -> Result<SuccinctReceipt<ReceiptClaim>> {
+    identity_keccak_with_pow_start(inner, grinder, 0)
+}
+
+/// [identity_keccak_with_grinder], with the query proof-of-work search starting at nonce
+/// `query_pow_start` (in nonce order, wrapping mod P in the high word) instead of 0. The start
+/// only steers the search: the grinder receives it unreduced, and any valid nonce the grinder
+/// returns is taken (even one before the start). The CPU search reduces the start's high word
+/// mod P and returns the first valid nonce at or after the reduced start (a high word of P or
+/// more searches from a lower nonce). So with the CPU search every start that reduces to at most
+/// the first valid nonce gives the same seal, and a reduced start past the previous nonce gives
+/// another valid nonce, other query positions and another seal of the same claim.
+pub fn identity_keccak_with_pow_start(
+    inner: &SuccinctReceipt<ReceiptClaim>,
+    grinder: Option<Arc<dyn PowGrinder>>,
+    query_pow_start: u64,
+) -> Result<SuccinctReceipt<ReceiptClaim>> {
+    tracing::debug!("identity_keccak");
+    check_identity_keccak_inner(inner)?;
+
+    let opts = ProverOpts::succinct()
+        .with_hashfn("keccak-256".to_string())
+        .with_control_ids(vec![KECCAK_IDENTITY_CONTROL_ID]);
+    let mut prover = Prover::new_identity(inner, opts)?;
+    if let Some(grinder) = grinder {
+        prover.set_pow_grinder(grinder);
+    }
+    prover.set_query_pow_start(query_pow_start);
+    let receipt = prover.prover.run()?;
+    let claim =
+        MaybePruned::Value(ReceiptClaim::decode(&mut receipt.out_stream())?).merge(&inner.claim)?;
+
+    // Include an inclusion proof for control_id to allow verification against a root.
+    let hashfn = prover.opts.hash_suite()?.hashfn;
+    let control_inclusion_proof = prover.control_inclusion_proof()?;
+    let control_root = control_inclusion_proof.root(&prover.control_id, hashfn.as_ref());
+    ensure!(
+        control_root == KECCAK_IDENTITY_CONTROL_ROOT,
+        "Keccak identity control root mismatch"
+    );
+    let params = SuccinctReceiptVerifierParameters::keccak_identity();
+
+    Ok(SuccinctReceipt {
+        seal: receipt.seal,
+        hashfn: prover.opts.hashfn.clone(),
+        control_id: prover.control_id,
+        control_inclusion_proof,
+        claim,
+        verifier_parameters: params.digest(),
+    })
+}
+
+/// Why [identity_keccak] refuses an inner receipt before proving: `identity.zkr` would not
+/// re-prove it. The input's fault, not the prover's; the error [identity_keccak] and its
+/// variants return for it (find it with `anyhow::Error::downcast_ref`). A receipt that
+/// verifies under the default context can still be refused: the context's inclusion check
+/// reads only the low bits of the index, and it does not need the claim's values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnusableInnerReceipt {
+    /// The receipt's hash function is not `"poseidon2"`, the only one `identity.zkr` verifies.
+    HashFunction(String),
+    /// The control inclusion proof's index is not below `2^ALLOWED_CODE_MERKLE_DEPTH`
+    /// (`identity.zkr` reads it as an 8-bit path).
+    InclusionIndex(u32),
+    /// The control inclusion proof does not have `ALLOWED_CODE_MERKLE_DEPTH` siblings.
+    InclusionDepth(usize),
+    /// A digest of the control inclusion proof (or the control ID) is not a valid Poseidon2
+    /// digest (a word at or above the field's modulus).
+    InclusionDigest,
+    /// The control inclusion proof does not reach the default control root
+    /// ([ALLOWED_CONTROL_ROOT]).
+    ControlRoot,
+    /// The claim is pruned: `identity.zkr` takes its fields.
+    PrunedClaim,
+    /// The claim's pre-state or post-state is pruned: `identity.zkr` takes their values.
+    PrunedState,
+}
+
+impl core::fmt::Display for UnusableInnerReceipt {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("identity_keccak: unusable inner receipt: ")?;
+        match self {
+            Self::HashFunction(h) => write!(f, "hash function {h}, not poseidon2"),
+            Self::InclusionIndex(i) => write!(
+                f,
+                "control inclusion index {i} is not below 2^{ALLOWED_CODE_MERKLE_DEPTH}"
+            ),
+            Self::InclusionDepth(n) => write!(
+                f,
+                "control inclusion proof of {n} siblings, not {ALLOWED_CODE_MERKLE_DEPTH}"
+            ),
+            Self::InclusionDigest => f.write_str(
+                "a control inclusion digest is not a valid digest for its hash function",
+            ),
+            Self::ControlRoot => f.write_str("not a receipt of the default control root"),
+            Self::PrunedClaim => f.write_str("its claim is pruned"),
+            Self::PrunedState => f.write_str("its claim's pre-state or post-state is pruned"),
+        }
+    }
+}
+
+impl std::error::Error for UnusableInnerReceipt {}
+
+/// The inputs `identity.zkr` refuses, checked before [identity_keccak] proves anything (it
+/// does not verify the receipt: verify it first).
+fn check_identity_keccak_inner(
+    inner: &SuccinctReceipt<ReceiptClaim>,
+) -> Result<(), UnusableInnerReceipt> {
+    if inner.hashfn != "poseidon2" {
+        return Err(UnusableInnerReceipt::HashFunction(inner.hashfn.clone()));
+    }
+    let proof = &inner.control_inclusion_proof;
+    if proof.index >= 1 << ALLOWED_CODE_MERKLE_DEPTH {
+        return Err(UnusableInnerReceipt::InclusionIndex(proof.index));
+    }
+    if proof.digests.len() != ALLOWED_CODE_MERKLE_DEPTH {
+        return Err(UnusableInnerReceipt::InclusionDepth(proof.digests.len()));
+    }
+    let root = proof
+        .checked_root(
+            &inner.control_id,
+            Poseidon2HashSuite::new_suite().hashfn.as_ref(),
+        )
+        .map_err(|_| UnusableInnerReceipt::InclusionDigest)?;
+    if root != ALLOWED_CONTROL_ROOT {
+        return Err(UnusableInnerReceipt::ControlRoot);
+    }
+    let claim = inner
+        .claim
+        .as_value()
+        .map_err(|_| UnusableInnerReceipt::PrunedClaim)?;
+    if claim.pre.as_value().is_err() || claim.post.as_value().is_err() {
+        return Err(UnusableInnerReceipt::PrunedState);
+    }
+    Ok(())
+}
+
+/// The seal of a Keccak identity stage receipt as bytes (its words, little-endian), the form an
+/// on-chain verifier reads: [KECCAK_IDENTITY_SEAL_BYTES] bytes. Fails for a receipt not marked
+/// as that stage's (another hash function, or verifier parameters other than
+/// [SuccinctReceiptVerifierParameters::keccak_identity]'s) or a seal of another length.
+///
+/// It reads only those labels: it neither verifies the seal nor compares the seal's statement
+/// with `receipt.claim`. The receipt's claim field is a label, and the bytes can prove another
+/// claim than it says; what the seal proves is its statement, which is what a verifier checks
+/// and what a fact is written for. Verify the receipt under
+/// [crate::VerifierContext::keccak_identity] first (that compares the two), or verify the bytes
+/// with [crate::verify_keccak_identity_seal], which returns the claim digest they prove.
+pub fn keccak_seal_bytes<Claim>(receipt: &SuccinctReceipt<Claim>) -> Result<Vec<u8>> {
+    ensure!(
+        receipt.hashfn == "keccak-256"
+            && receipt.verifier_parameters
+                == SuccinctReceiptVerifierParameters::keccak_identity().digest(),
+        "not a Keccak identity stage receipt"
+    );
+    let bytes = receipt.get_seal_bytes();
+    ensure!(
+        bytes.len() == KECCAK_IDENTITY_SEAL_BYTES,
+        "Keccak identity seal of {} bytes, expected {KECCAK_IDENTITY_SEAL_BYTES}",
+        bytes.len()
+    );
+    Ok(bytes)
+}
+
 /// Prove the specified program identified by the `control_id` using the specified `input`.
 pub fn prove_zkr(
     program: Program,
@@ -645,6 +832,18 @@ impl Prover {
     /// Returns the control id of the recursion VM program being proven.
     pub fn control_id(&self) -> &Digest {
         &self.control_id
+    }
+
+    /// Search the query proof of work of a protocol that has one (the Keccak identity stage)
+    /// with `grinder` instead of the CPU grinder; its nonce is re-checked.
+    pub fn set_pow_grinder(&mut self, grinder: Arc<dyn PowGrinder>) {
+        self.prover.set_pow_grinder(grinder);
+    }
+
+    /// Start the query proof-of-work search at nonce `start` instead of 0 (see
+    /// [identity_keccak_with_pow_start]).
+    pub fn set_query_pow_start(&mut self, start: u64) {
+        self.prover.set_query_pow_start(start);
     }
 
     /// Returns a Merkle inclusion proof of this prover's control ID in the set of allowed IDs.

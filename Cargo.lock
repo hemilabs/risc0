@@ -4868,6 +4868,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "keccak-identity-bench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bincode",
+ "risc0-zkp",
+ "risc0-zkvm",
+]
+
+[[package]]
 name = "kv-log-macro"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6155,6 +6165,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pq-bits"
+version = "0.1.0"
+dependencies = [
+ "risc0-circuit-keccak",
+ "risc0-circuit-recursion",
+ "risc0-circuit-rv32im",
+ "risc0-zkp",
+ "sha2",
+]
+
+[[package]]
 name = "precomputed-hash"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7142,6 +7163,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "risc0-evm-model"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bincode",
+ "hex",
+ "rayon",
+ "risc0-circuit-recursion",
+ "risc0-evm-model",
+ "risc0-zkp",
+ "risc0-zkvm",
+ "serde_json",
+]
+
+[[package]]
 name = "risc0-groth16"
 version = "3.0.6"
 dependencies = [
@@ -7314,6 +7350,7 @@ dependencies = [
  "ff",
  "hex",
  "hex-literal",
+ "keccak",
  "metal",
  "ndarray",
  "parking_lot",
@@ -7380,6 +7417,7 @@ dependencies = [
  "risc0-circuit-recursion",
  "risc0-circuit-rv32im",
  "risc0-core",
+ "risc0-evm-model",
  "risc0-groth16",
  "risc0-zkos-v1compat",
  "risc0-zkp",

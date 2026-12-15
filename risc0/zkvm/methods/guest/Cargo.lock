@@ -1587,6 +1587,7 @@ dependencies = [
  "digest",
  "hex",
  "hex-literal",
+ "keccak",
  "paste",
  "rand_core 0.9.3",
  "risc0-core",

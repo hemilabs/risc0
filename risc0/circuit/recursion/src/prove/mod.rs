@@ -27,8 +27,12 @@ mod pinned;
 mod pinned {
     pub(crate) use super::hal::metal::staging::MetalStaged as PinnedTrace;
 }
+#[cfg(test)]
+mod params_tests;
 mod preflight;
 mod program;
+#[cfg(test)]
+mod seal_tests;
 mod witgen;
 pub mod zkr;
 
@@ -46,14 +50,15 @@ use risc0_core::scope;
 
 static VERBOSE: LazyLock<bool> = LazyLock::new(|| std::env::var("RISC0_VERBOSE").is_ok());
 use risc0_zkp::{
-    adapter::{CircuitInfo, PROOF_SYSTEM_INFO},
+    adapter::CircuitInfo,
     core::digest::Digest,
     field::{
         baby_bear::{BabyBear, BabyBearElem, BabyBearExtElem},
         Elem as _,
     },
     hal::{Buffer, CircuitHal, Hal},
-    prove::poly_group::PolyGroup,
+    params::StarkParams,
+    prove::{poly_group::PolyGroup, pow::PowGrinder},
 };
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +71,15 @@ use crate::{
 };
 
 pub use self::ctrl_persist::{prewarm_p254_ctrl, P254Prewarm};
+
+/// Run `f` with deterministic ZK noise, keyed by the 256-bit `seed`, for the recursion proofs it
+/// makes on this thread, so a recorded proof can be replayed bit for bit (tests and fault
+/// injection). A receipt proved under it is zero knowledge only if `seed` is secret and
+/// uniformly random: never for a production proof.
+#[cfg(feature = "fault-injection")]
+pub fn with_noise_seed32<R>(seed: [u8; 32], f: impl FnOnce() -> R) -> R {
+    witgen::with_noise_seed32(seed, f)
+}
 pub use self::preflight::{InputStream, Preflight};
 pub use self::program::Program;
 
@@ -247,6 +261,12 @@ pub fn recursion_prover(hashfn: &str) -> Result<Box<dyn RecursionProver>> {
         } else if #[cfg(feature = "intel")] {
             self::hal::intel::recursion_prover(hashfn)
         } else if #[cfg(feature = "metal")] {
+            // With Metal recursion switched off at run time (`RISC0_METAL=0`, or
+            // `RISC0_METAL_SKIP=recursion`), a Metal build proves on the CPU, the Keccak identity
+            // stage's `"keccak-256"` suite included: the same CPU prover as a CPU-only build,
+            // whose k1 tests this route has not run (Metal builds run neither the CPU k1 tests
+            // nor the GPU refusal tests). `Prover::run` holds the Metal lock for the whole proof
+            // even then. Callers verify the result (under `keccak_identity()` for the stage).
             if risc0_zkp::hal::metal::enabled("recursion") {
                 self::hal::metal::recursion_prover(hashfn)
             } else {
@@ -267,12 +287,27 @@ pub struct Prover {
     prepared_preflight: Option<Preflight>,
     /// Streaming: the rest of the input arrives here while `prepare()` runs.
     stream: Option<Arc<InputStream>>,
+    /// The query proof-of-work search, for protocols with one ([Self::set_pow_grinder]).
+    pow_grinder: Option<Arc<dyn PowGrinder>>,
+    /// Where that search starts ([Self::set_query_pow_start]).
+    query_pow_start: u64,
 }
 
 thread_local! {
     // Cache provers by hashfn to avoid recreating HAL + circuit_hal each call.
     static PROVER_CACHE: RefCell<HashMap<String, Box<dyn RecursionProver>>> =
         RefCell::new(HashMap::new());
+
+    /// The grinder and query PoW start of the [Prover::run] in progress on this thread, for the
+    /// cached prover's `prove` (whose signature the GPU provers share) to hand to the STARK
+    /// prover.
+    static POW_GRINDER: RefCell<(Option<Arc<dyn PowGrinder>>, u64)> =
+        const { RefCell::new((None, 0)) };
+}
+
+/// The grinder and query PoW start [Prover::run] set for the proof running on this thread.
+fn current_pow_grinder() -> (Option<Arc<dyn PowGrinder>>, u64) {
+    POW_GRINDER.with(|g| g.borrow().clone())
 }
 
 /// Kinds of digests recognized by the recursion program language.
@@ -293,7 +328,27 @@ impl Prover {
             input: VecDeque::new(),
             prepared_preflight: None,
             stream: None,
+            pow_grinder: None,
+            query_pow_start: 0,
         }
+    }
+
+    /// Search the query proof of work of a protocol that has one (the `"keccak-256"` identity
+    /// stage, [StarkParams::K1]) with `grinder`; the STARK prover re-checks its nonce and grinds
+    /// on the CPU when it is missing or wrong. Without this the CPU grinder runs.
+    pub fn set_pow_grinder(&mut self, grinder: Arc<dyn PowGrinder>) {
+        self.pow_grinder = Some(grinder);
+    }
+
+    /// Start that query proof-of-work search at nonce `start` instead of 0 (in nonce order,
+    /// wrapping mod P in the high word). It only steers the search (see
+    /// `risc0_zkp::prove::Prover::set_query_pow_start`): with the CPU search, which reduces the
+    /// start's high word mod P first, a reduced start past the previous nonce gives another
+    /// valid nonce and other query positions (App. B.5's card blocks, App. E.2's re-grind, App.
+    /// F.3's `I-DUP`), but any start that reduces to at most the first valid nonce gives that
+    /// one, and a grinder's valid nonce before the start is taken as it is.
+    pub fn set_query_pow_start(&mut self, start: u64) {
+        self.query_pow_start = start;
     }
 
     /// Words added from now on via the returned stream (not `add_input`) reach a running
@@ -519,6 +574,15 @@ impl Prover {
         // Take input instead of cloning to avoid copying ~4-8MB of seal data per call.
         let input = std::mem::take(&mut self.input);
         let preflight = self.prepared_preflight.take();
+        struct RestoreGrinder((Option<Arc<dyn PowGrinder>>, u64));
+        impl Drop for RestoreGrinder {
+            fn drop(&mut self) {
+                POW_GRINDER.with(|g| *g.borrow_mut() = (self.0 .0.take(), self.0 .1));
+            }
+        }
+        let _restore = RestoreGrinder(
+            POW_GRINDER.with(|g| g.replace((self.pow_grinder.clone(), self.query_pow_start))),
+        );
         PROVER_CACHE.with(|cache| {
             let mut cache = cache.borrow_mut();
             if !cache.contains_key(&hashfn) {
@@ -542,6 +606,9 @@ where
 {
     hal: Arc<H>,
     circuit_hal: Arc<C>,
+    /// The STARK protocol this prover proves with: [StarkParams::V1], or [StarkParams::K1] for
+    /// the CPU `"keccak-256"` prover. Its info string seeds the transcript.
+    params: StarkParams,
     // Cache ctrl PolyGroup by program to skip iNTT/expand/merkle on
     // repeated proofs with the same program (e.g. 43 lifts all use the same ZKR).
     cached_ctrl_group: RefCell<HashMap<CtrlKey, PolyGroup<H>>>,
@@ -644,7 +711,8 @@ where
             .entry(ctrl_key)
             .or_insert_with(|| ctrl.clone());
         if !self.cached_ctrl_group.borrow().contains_key(&ctrl_key) {
-            let mut prover = risc0_zkp::prove::Prover::new(self.hal.as_ref(), TAPSET);
+            let mut prover =
+                risc0_zkp::prove::Prover::new_with_params(self.hal.as_ref(), TAPSET, self.params);
             prover.set_po2(program.po2);
             self.commit_ctrl(&mut prover, ctrl_key, &ctrl, Some(program));
         }
@@ -703,7 +771,13 @@ where
         let global = &witgen.global;
 
         let seal = scope!("prove", {
-            let mut prover = risc0_zkp::prove::Prover::new(self.hal.as_ref(), TAPSET);
+            let mut prover =
+                risc0_zkp::prove::Prover::new_with_params(self.hal.as_ref(), TAPSET, self.params);
+            let (grinder, query_pow_start) = current_pow_grinder();
+            if let Some(grinder) = grinder {
+                prover.set_pow_grinder(grinder);
+            }
+            prover.set_query_pow_start(query_pow_start);
             let hashfn = &self.hal.get_hash_suite().hashfn;
 
             let mix = scope!("main", {
@@ -711,7 +785,7 @@ where
                 // about the proof system and circuit.
                 prover
                     .iop()
-                    .commit(&hashfn.hash_elem_slice(&PROOF_SYSTEM_INFO.encode()));
+                    .commit(&hashfn.hash_elem_slice(&self.params.info.encode()));
                 prover
                     .iop()
                     .commit(&hashfn.hash_elem_slice(&CircuitImpl::CIRCUIT_INFO.encode()));
@@ -787,10 +861,30 @@ where
     H: Hal<Field = BabyBear, Elem = BabyBearElem, ExtElem = BabyBearExtElem>,
     C: CircuitHal<H> + CircuitWitnessGenerator<H>,
 {
+    /// A prover of the default protocol ([StarkParams::V1]); the GPU provers' constructor.
+    #[allow(dead_code)] // unused in CPU-only builds
     pub fn new(hal: Arc<H>, circuit_hal: Arc<C>) -> Self {
+        Self::new_with_params(hal, circuit_hal, StarkParams::V1)
+    }
+
+    /// A prover of the protocol `params` (its parameters other than [StarkParams::V1]'s need the
+    /// CPU HAL).
+    ///
+    /// # Panics
+    ///
+    /// When `params` fail [StarkParams::check_suite] with the HAL's hash suite.
+    pub fn new_with_params(hal: Arc<H>, circuit_hal: Arc<C>, params: StarkParams) -> Self {
+        let suite = hal.get_hash_suite();
+        if let Err(e) = params.check_suite(suite) {
+            panic!(
+                "STARK parameters {} with the {} suite: {e}",
+                params.info, suite.name
+            );
+        }
         Self {
             hal,
             circuit_hal,
+            params,
             cached_ctrl_group: RefCell::new(HashMap::new()),
             cached_ctrl_buffer: RefCell::new(HashMap::new()),
             cached_ctrl_code: RefCell::new(HashMap::new()),

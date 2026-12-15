@@ -111,7 +111,6 @@ impl MerkleGroup {
 
     /// Calculate and return a [MerkleProof] for the given leaf.
     /// Will panic if the given index is out of the range of leaves.
-    #[cfg(feature = "prove")]
     pub fn get_proof_by_index(&self, index: u32, hashfn: &dyn HashFn<BabyBear>) -> MerkleProof {
         let mut digests: Vec<Digest> = Vec::with_capacity(self.depth as usize);
 
@@ -135,7 +134,9 @@ impl MerkleGroup {
 }
 
 impl MerkleProof {
-    /// Verify the Merkle inclusion proof against the given leaf and root.
+    /// Verify the Merkle inclusion proof against the given leaf and root. Returns an error,
+    /// without hashing, when the leaf or a sibling is not a valid digest for `hashfn`
+    /// ([MerkleProof::checked_root]).
     pub fn verify(
         &self,
         leaf: &Digest,
@@ -143,13 +144,35 @@ impl MerkleProof {
         hashfn: &dyn HashFn<BabyBear>,
     ) -> Result<()> {
         ensure!(
-            self.root(leaf, hashfn) == *root,
+            self.checked_root(leaf, hashfn)? == *root,
             "merkle proof verify failed"
         );
         Ok(())
     }
 
+    /// [MerkleProof::root] of a proof that may come from outside: an error, instead of a panic,
+    /// when the leaf or a sibling is not a valid digest for `hashfn`
+    /// ([HashFn::is_digest_valid]; Poseidon2 needs every word below the field's modulus).
+    pub fn checked_root(&self, leaf: &Digest, hashfn: &dyn HashFn<BabyBear>) -> Result<Digest> {
+        ensure!(
+            hashfn.is_digest_valid(leaf),
+            "merkle proof leaf is not a valid digest for the hash function"
+        );
+        for (i, sibling) in self.digests.iter().enumerate() {
+            ensure!(
+                hashfn.is_digest_valid(sibling),
+                "merkle proof sibling {i} is not a valid digest for the hash function"
+            );
+        }
+        Ok(self.root(leaf, hashfn))
+    }
+
     /// Calculate the root of this branch by iteratively hashing, starting from the leaf.
+    ///
+    /// # Panics
+    ///
+    /// When the leaf or a sibling is not a valid digest for `hashfn` (Poseidon2 and Poseidon over
+    /// BN254 assert it); [MerkleProof::checked_root] returns an error instead.
     pub fn root(&self, leaf: &Digest, hashfn: &dyn HashFn<BabyBear>) -> Digest {
         let mut cur = *leaf;
         let mut cur_index = self.index;
@@ -212,5 +235,45 @@ mod tests {
         assert_eq!(shared_levels(&proof1, &proof2), 3);
         assert_eq!(shared_levels(&proof2, &proof3), 2);
         assert_eq!(shared_levels(&proof1, &proof3), 2);
+    }
+
+    /// A leaf or sibling that is not a valid digest for the hash function (a Poseidon2 word at
+    /// or above P) is an error, not a panic, in `verify` and `checked_root`.
+    #[test]
+    fn digests_outside_the_hash_domain_are_errors() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let suite = Poseidon2HashSuite::new_suite();
+        let hashfn = suite.hashfn.as_ref();
+        let leaves: Vec<Digest> = (0..5u32)
+            .map(|i| Digest::new([i + 1, 2, 3, 4, 5, 6, 7, 8]))
+            .collect();
+        let grp = MerkleGroup {
+            depth: 4,
+            leaves: leaves.clone(),
+        };
+        let root = grp.calc_root(hashfn);
+        let proof = grp.get_proof_by_index(1, hashfn);
+        proof.verify(&leaves[1], &root, hashfn).unwrap();
+        assert_eq!(proof.checked_root(&leaves[1], hashfn).unwrap(), root);
+
+        let p = risc0_core::field::baby_bear::P;
+        for word in [p, p + 1, 0x8000_0000, u32::MAX] {
+            for k in 0..proof.digests.len() {
+                let mut bad = proof.clone();
+                bad.digests[k].as_mut_words()[0] = word;
+                let res = catch_unwind(AssertUnwindSafe(|| bad.verify(&leaves[1], &root, hashfn)));
+                assert!(matches!(res, Ok(Err(_))), "sibling {k} word {word:#x}");
+                assert!(bad.checked_root(&leaves[1], hashfn).is_err());
+            }
+            let mut leaf = leaves[1];
+            leaf.as_mut_words()[7] = word;
+            let res = catch_unwind(AssertUnwindSafe(|| proof.verify(&leaf, &root, hashfn)));
+            assert!(matches!(res, Ok(Err(_))), "leaf word {word:#x}");
+        }
+        // A reduced but wrong sibling is still an ordinary mismatch.
+        let mut wrong = proof.clone();
+        wrong.digests[0].as_mut_words()[0] = p - 1;
+        assert!(wrong.verify(&leaves[1], &root, hashfn).is_err());
     }
 }

@@ -91,3 +91,5 @@ prove = [
 ]
 std = ["risc0-zkp/std"]
 test = []
+# Test hooks for replaying a recorded proof (deterministic ZK noise). Off in every release build.
+fault-injection = ["prove"]

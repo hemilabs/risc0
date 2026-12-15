@@ -119,6 +119,13 @@ impl fmt::Display for ProtocolInfo {
 /// change to checks applied by the verifier.
 pub const PROOF_SYSTEM_INFO: ProtocolInfo = ProtocolInfo(*b"RISC0_STARK:v1__");
 
+/// Info string of the Keccak identity stage's proof system, generation k1: the parameters
+/// [crate::params::StarkParams::K1] (LDE inverse rate 16, 17 queries, a 32-bit query proof of
+/// work, 8-bit proofs of work at sites A and B, FRI arities 16, 16, 8). Seeds that stage's
+/// transcript in place of [PROOF_SYSTEM_INFO]; bumped, like it, with every change to the checks
+/// its verifier applies.
+pub const K1_PROOF_SYSTEM_INFO: ProtocolInfo = ProtocolInfo(*b"RISC0_STARK:k1__");
+
 pub trait CircuitInfo {
     const CIRCUIT_INFO: ProtocolInfo;
     const OUTPUT_SIZE: usize;

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use risc0_core::{
     field::{Elem, ExtElem, RootsOfUnity},
@@ -22,14 +22,16 @@ use risc0_core::{
 use crate::{
     core::{log2_ceil, poly::poly_interpolate},
     hal::{Buffer, CircuitHal, Hal},
+    params::StarkParams,
     prove::{
         fri::{fri_prove, TreeOpenings},
         merkle::MerkleTreeProver,
         poly_group::PolyGroup,
+        pow::PowGrinder,
         write_iop::WriteIOP,
     },
     taps::TapSet,
-    INV_RATE,
+    INV_RATE, QUOTIENT_SPLIT,
 };
 
 static VERBOSE: LazyLock<bool> = LazyLock::new(|| std::env::var("RISC0_VERBOSE").is_ok());
@@ -56,6 +58,9 @@ pub struct Prover<'a, H: Hal> {
     groups: Vec<Option<PolyGroup<H>>>,
     cycles: usize,
     po2: usize,
+    params: StarkParams,
+    grinder: Option<Arc<dyn PowGrinder>>,
+    query_pow_start: u64,
 }
 
 /// Holds the state needed to complete a deferred finalize (after eval_check
@@ -66,6 +71,9 @@ pub struct DeferredFinalize<H: Hal> {
     groups: Vec<Option<PolyGroup<H>>>,
     cycles: usize,
     po2: usize,
+    params: StarkParams,
+    grinder: Option<Arc<dyn PowGrinder>>,
+    query_pow_start: u64,
     check_poly: H::Buffer<H::Elem>,
     ft0: std::time::Instant,
     /// GPU buffers that must stay alive until eval_check completes (e.g., globals
@@ -102,9 +110,54 @@ fn make_coeffs<H: Hal>(hal: &H, witness: &H::Buffer<H::Elem>, count: usize) -> H
     coeffs
 }
 
+/// Every `stride`-th row of each of the `count` columns of `src` (column-major), in a new
+/// buffer: the rows of a rate-1/(4·stride) LDE on the 4n-row quotient domain, which
+/// `eval_check` evaluates (`3·ω_{Rn}^{(R/4)j} = 3·ω_{4n}^j` for the natural-order LDE).
+fn gather_rows<H: Hal>(
+    hal: &H,
+    src: &H::Buffer<H::Elem>,
+    count: usize,
+    stride: usize,
+) -> H::Buffer<H::Elem> {
+    use rayon::prelude::*;
+    let rows = src.size() / count / stride;
+    assert_eq!(src.size(), rows * stride * count);
+    let dst = hal.alloc_elem("eval_check_rows", rows * count);
+    src.view(|s| {
+        dst.view_mut(|d| {
+            d.par_chunks_mut(rows)
+                .zip(s.par_chunks(rows * stride))
+                .for_each(|(d, s)| {
+                    for (j, x) in d.iter_mut().enumerate() {
+                        *x = s[j * stride];
+                    }
+                });
+        })
+    });
+    dst
+}
+
 impl<'a, H: Hal> Prover<'a, H> {
-    /// Creates a new prover.
+    /// Creates a new prover of the default protocol ([StarkParams::V1]).
     pub fn new(hal: &'a H, taps: &'a TapSet) -> Self {
+        Self::new_with_params(hal, taps, StarkParams::V1)
+    }
+
+    /// Creates a new prover of the protocol `params`. The caller seeds the transcript with
+    /// `params.info`. Parameters other than [StarkParams::V1]'s are implemented on the CPU HAL
+    /// only (GPU HALs fold by 16 and evaluate at rate 1/4).
+    ///
+    /// # Panics
+    ///
+    /// When `params` fail [StarkParams::check_suite] with the HAL's hash suite.
+    pub fn new_with_params(hal: &'a H, taps: &'a TapSet, params: StarkParams) -> Self {
+        let suite = hal.get_hash_suite();
+        if let Err(e) = params.check_suite(suite) {
+            panic!(
+                "STARK parameters {} with the {} suite: {e}",
+                params.info, suite.name
+            );
+        }
         Self {
             hal,
             taps,
@@ -114,7 +167,35 @@ impl<'a, H: Hal> Prover<'a, H> {
                 .collect(),
             cycles: 0,
             po2: usize::MAX,
+            params,
+            grinder: None,
+            query_pow_start: 0,
         }
+    }
+
+    /// The protocol parameters this prover proves with.
+    pub fn params(&self) -> &StarkParams {
+        &self.params
+    }
+
+    /// Search the query proof of work with `grinder` (re-checked, CPU fallback) instead of the
+    /// default CPU grinder. Sites A and B always grind on the CPU.
+    pub fn set_pow_grinder(&mut self, grinder: Arc<dyn PowGrinder>) {
+        self.grinder = Some(grinder);
+    }
+
+    /// Start the query proof-of-work search at nonce `start` (in nonce order, wrapping mod P in
+    /// the high word) instead of 0, the default. The start only steers the search: the grinder
+    /// receives `start` as given (unreduced), and the prover takes any valid nonce it returns,
+    /// even one before the start. The CPU search (the default, and the fallback) first reduces
+    /// the start's high word mod P, then returns the first valid nonce at or after the reduced
+    /// start: a start whose high word is P or more searches from a lower nonce (`P << 32` from
+    /// 0). For the CPU search, every start that reduces to at most the first valid nonce gives
+    /// that nonce, so a reduced start past the previous nonce gives another valid nonce (and
+    /// other query positions); a grinder may return any valid nonce. Sites A and B always
+    /// search from 0.
+    pub fn set_query_pow_start(&mut self, start: u64) {
+        self.query_pow_start = start;
     }
 
     /// Accesses the prover's IOP to commit or read random data.
@@ -127,6 +208,12 @@ impl<'a, H: Hal> Prover<'a, H> {
     pub fn set_po2(&mut self, po2: usize) {
         assert_eq!(self.po2, usize::MAX);
         assert_eq!(self.cycles, 0);
+        // The verifier's bound ([StarkParams::max_po2]): the LDE domain needs a root of unity.
+        let max_po2 = self.params.max_po2(<H::Elem as RootsOfUnity>::MAX_ROU_PO2);
+        assert!(
+            po2 <= max_po2,
+            "po2 {po2} is above {max_po2} under these parameters"
+        );
         self.po2 = po2;
         self.cycles = 1 << po2;
     }
@@ -135,7 +222,9 @@ impl<'a, H: Hal> Prover<'a, H> {
     /// change. W7-R2: a buffer its owner gave up with [Hal::donate_to_commit] is committed in
     /// place ([Self::commit_group_in_place]); any other buffer is left unchanged.
     pub fn commit_group(&mut self, tap_group_index: usize, witness: &H::Buffer<H::Elem>) {
-        if self.hal.take_commit_donation(witness) {
+        // The fused and in-place commits evaluate at rate 1/4 only.
+        let default_rate = self.params.lde_inv_rate == INV_RATE;
+        if default_rate && self.hal.take_commit_donation(witness) {
             return self.commit_group_in_place(tap_group_index, witness);
         }
         scope_with!("commit_group({})", witness.name());
@@ -148,6 +237,7 @@ impl<'a, H: Hal> Prover<'a, H> {
             self.taps.group_name(tap_group_index)
         );
         let fused = !cfg!(feature = "circuit_debug")
+            && default_rate
             && self.hal.has_commit_coeffs_lde(log2_ceil(self.cycles));
         let group = if fused {
             let coeffs = self.hal.alloc_elem("coeffs", witness.size());
@@ -184,7 +274,15 @@ impl<'a, H: Hal> Prover<'a, H> {
             }
         } else {
             let coeffs = make_coeffs(self.hal, witness, group_size);
-            PolyGroup::new(self.hal, coeffs, group_size, self.cycles, witness.name())
+            PolyGroup::new_with_params(
+                self.hal,
+                coeffs,
+                group_size,
+                self.cycles,
+                witness.name(),
+                self.params.lde_inv_rate,
+                self.params.queries,
+            )
         };
         self.insert_committed_group(tap_group_index, group);
     }
@@ -195,6 +293,10 @@ impl<'a, H: Hal> Prover<'a, H> {
     /// the witness again. Same group (coefficients, LDE, Merkle tree) as [Self::commit_group].
     pub fn commit_group_in_place(&mut self, tap_group_index: usize, witness: &H::Buffer<H::Elem>) {
         scope_with!("commit_group_in_place({})", witness.name());
+        assert_eq!(
+            self.params.lde_inv_rate, INV_RATE,
+            "in-place commit is rate 1/4 only"
+        );
         let group_size = self.taps.group_size(tap_group_index);
         assert_eq!(witness.size() % group_size, 0);
         assert_eq!(witness.size() / group_size, self.cycles);
@@ -287,6 +389,10 @@ impl<'a, H: Hal> Prover<'a, H> {
             "Attempted to commit group {} more than once",
             self.taps.group_name(tap_group_index)
         );
+        assert_eq!(
+            group.inv_rate, self.params.lde_inv_rate,
+            "cached group of another LDE rate"
+        );
 
         let group_ref = self.groups[tap_group_index].insert(group);
         group_ref.merkle.commit(&mut self.iop);
@@ -341,7 +447,8 @@ impl<'a, H: Hal> Prover<'a, H> {
         // Set the poly mix value, which is used for constraint compression in the
         // DEEP-ALI protocol.
         let poly_mix = self.iop.random_ext_elem();
-        let domain = self.cycles * INV_RATE;
+        // The check polynomial lives on the quotient domain (4n rows), whatever the LDE rate.
+        let domain = self.cycles * QUOTIENT_SPLIT;
         let ext_size = H::ExtElem::EXT_SIZE;
 
         // Restore any host-spilled `evaluated` buffers before eval_check.
@@ -366,6 +473,23 @@ impl<'a, H: Hal> Prover<'a, H> {
             .iter()
             .map(|pg| pg.as_ref().unwrap().evaluated.as_ref().unwrap())
             .collect();
+        // At an LDE rate above 1/4, hand eval_check every (rate/4)-th row of each group's LDE
+        // (a CPU HAL path: eval_check is synchronous there, so the copies go right after it).
+        let gathered: Vec<H::Buffer<H::Elem>> = if self.params.lde_inv_rate != QUOTIENT_SPLIT {
+            let stride = self.params.lde_inv_rate / QUOTIENT_SPLIT;
+            self.groups
+                .iter()
+                .zip(groups.iter())
+                .map(|(pg, ev)| gather_rows(self.hal, ev, pg.as_ref().unwrap().count, stride))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let groups: Vec<&_> = if gathered.is_empty() {
+            groups
+        } else {
+            gathered.iter().collect()
+        };
         let _ft1 = std::time::Instant::now();
         circuit_hal.eval_check(
             &check_poly,
@@ -376,6 +500,8 @@ impl<'a, H: Hal> Prover<'a, H> {
             self.cycles,
         );
         let _t_eval_check = _ft1.elapsed();
+        drop(groups);
+        drop(gathered);
         // eval_check is async on GPU — run CPU work while GPU computes
         let _ft_drop = std::time::Instant::now();
         post_eval_check();
@@ -400,6 +526,9 @@ impl<'a, H: Hal> Prover<'a, H> {
             groups: self.groups,
             cycles: self.cycles,
             po2: self.po2,
+            params: self.params,
+            grinder: self.grinder,
+            query_pow_start: self.query_pow_start,
             check_poly,
             ft0,
             keep_alive: Vec::new(),
@@ -453,6 +582,15 @@ impl<H: Hal> DeferredFinalize<H> {
 
         // Convert to coefficients.
         hal.batch_interpolate_ntt(&self.check_poly, ext_size);
+        // I-ALI: a random polynomial of degree < n added to the check polynomial's first column
+        // (column-major, `CHECK_SIZE` columns of n coefficients).
+        // Only when that injection is armed: a GPU buffer's view is a round trip to the host.
+        #[cfg(feature = "fault-injection")]
+        if crate::fault::injection() == Some(crate::fault::Injection::Ali) {
+            self.check_poly.view_mut(|v| {
+                crate::fault::perturb(crate::fault::Injection::Ali, &mut v[..self.cycles]);
+            });
+        }
         let t_check_intt = ft.elapsed();
 
         // The next step is to convert the degree 4*n check polynomial into 4 degree n
@@ -467,10 +605,19 @@ impl<H: Hal> DeferredFinalize<H> {
         // invRate*size to 16 polys of size, without actually doing anything.
 
         // Make the PolyGroup + add it to the IOP;
-        let mut check_group =
-            PolyGroup::new(hal, self.check_poly, H::CHECK_SIZE, self.cycles, "check");
+        let mut check_group = PolyGroup::new_with_params(
+            hal,
+            self.check_poly,
+            H::CHECK_SIZE,
+            self.cycles,
+            "check",
+            self.params.lde_inv_rate,
+            self.params.queries,
+        );
         check_group.merkle.commit(&mut self.iop);
         tracing::debug!("checkGroup: {}", check_group.merkle.root());
+        // Proof-of-work site A: after the check root, before z.
+        self.iop.pow(self.params.site_a_pow_bits, "A", None, 0);
         let t_check_commit = ft.elapsed();
 
         // Now pick a value for Z, which is used as the DEEP-ALI query point.
@@ -501,7 +648,7 @@ impl<H: Hal> DeferredFinalize<H> {
         // The check group's evaluation at z^EXT_SIZE does not depend on the interpolation below:
         // queue it first (async on GPU HALs), so it runs while the host interpolates (ROCm builds;
         // RISC0_EVAL_U_EARLY=0 keeps the old order).
-        let z_pow = z.pow(ext_size);
+        let z_pow = z.pow(QUOTIENT_SPLIT);
         let check_eval = |hal: &H| {
             let which = Vec::from_iter(0u32..H::CHECK_SIZE as u32);
             let xs = vec![z_pow; H::CHECK_SIZE];
@@ -636,6 +783,9 @@ impl<H: Hal> DeferredFinalize<H> {
             _eu_t_hash = _ht.elapsed();
             let _ct = std::time::Instant::now();
             self.iop.commit(&hash_u);
+            // Proof-of-work site B: after the commit of the DEEP evaluations, before the DEEP
+            // batching mix.
+            self.iop.pow(self.params.site_b_pow_bits, "B", None, 0);
             _eu_t_iop_c = _ct.elapsed();
             // Set the mix value, which is used for FRI batching.
         });
@@ -794,7 +944,7 @@ impl<H: Hal> DeferredFinalize<H> {
                     chunks.push((i, pows));
                 }
 
-                // Divide check polys by z^EXT_SIZE
+                // Divide check polys by z^QUOTIENT_SPLIT
                 chunks.push((combo_count, vec![z_pow]));
 
                 hal.combos_divide(&combos, chunks, self.cycles);
@@ -863,6 +1013,9 @@ impl<H: Hal> DeferredFinalize<H> {
                 hal,
                 &mut self.iop,
                 &final_poly_coeffs,
+                &self.params,
+                self.grinder.as_deref(),
+                self.query_pow_start,
                 |indices: &[usize]| -> TreeOpenings<H::Elem> {
                     let mut groups = groups_cell.borrow_mut();
                     let mut trees: TreeOpenings<H::Elem> = Vec::new();
@@ -892,6 +1045,9 @@ impl<H: Hal> DeferredFinalize<H> {
                 hal,
                 &mut self.iop,
                 &final_poly_coeffs,
+                &self.params,
+                self.grinder.as_deref(),
+                self.query_pow_start,
                 |indices: &[usize]| -> TreeOpenings<H::Elem> {
                     let mut jobs: Vec<(&MerkleTreeProver<H>, &[usize])> = self
                         .groups
@@ -916,13 +1072,16 @@ impl<H: Hal> DeferredFinalize<H> {
             );
         }
 
-        let proven_soundness_error =
-            super::soundness::proven::<H>(self.taps, final_poly_coeffs.size());
-        tracing::debug!("proven_soundness_error: {proven_soundness_error:?}");
+        // The soundness model covers the default protocol's parameters only.
+        if self.params == StarkParams::V1 {
+            let proven_soundness_error =
+                super::soundness::proven::<H>(self.taps, final_poly_coeffs.size());
+            tracing::debug!("proven_soundness_error: {proven_soundness_error:?}");
 
-        let conjectured_security =
-            super::soundness::toy_model_security::<H>(self.taps, final_poly_coeffs.size());
-        tracing::debug!("conjectured_security: {conjectured_security:?}");
+            let conjectured_security =
+                super::soundness::toy_model_security::<H>(self.taps, final_poly_coeffs.size());
+            tracing::debug!("conjectured_security: {conjectured_security:?}");
+        }
 
         let t_total = ft.elapsed();
         if *VERBOSE {

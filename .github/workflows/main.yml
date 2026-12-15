@@ -93,6 +93,19 @@ jobs:
         working-directory: risc0/groth16
       - name: Compare circom hashes to golden values
         run: bash ./.github/scripts/circom_stable.sh
+      - name: Test hooks are off in release targets
+        # check-test-hooks-off.sh on the release targets, and its test against selections that
+        # enable a hook.
+        run: bash ./.github/scripts/check-test-hooks-off_test.sh
+      - name: Security figures (pq-bits)
+        # The Keccak identity stage's and the chain's bit figures, the label numbers (each its
+        # exact figure floored), the pinned constants and the confirmed risc0 revision; fails
+        # until a change to any of them is reviewed and re-pinned (tools/pq-bits).
+        env:
+          RISC0_SKIP_BUILD: 1
+        run: |
+          cargo test -p pq-bits
+          cargo run -p pq-bits -- check
 
 
   clippy:

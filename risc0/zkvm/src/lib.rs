@@ -189,6 +189,7 @@ pub use self::{
         Unknown,
     },
     receipt::{
+        check_keccak_identity_code, check_keccak_identity_seal_code, verify_keccak_identity_seal,
         AssumptionReceipt, CompositeReceipt, CompositeReceiptVerifierParameters, FakeReceipt,
         GenericReceipt, Groth16Receipt, Groth16ReceiptVerifierParameters, InnerAssumptionReceipt,
         InnerReceipt, Journal, Receipt, ReceiptMetadata, SegmentReceipt,
@@ -198,6 +199,14 @@ pub use self::{
 };
 
 use semver::Version;
+
+/// Whether this build has a test hook on, in this crate (`trace`, `circuit_debug`) or in the
+/// verifier crates under it ([risc0_zkp::TEST_HOOKS], [risc0_circuit_recursion::TEST_HOOKS]):
+/// features only tests enable, or the same cfg set another way. A release binary can assert that
+/// it is false (`.github/scripts/check-test-hooks-off.sh` checks the release builds' features).
+pub const TEST_HOOKS: bool = cfg!(any(feature = "trace", feature = "circuit_debug"))
+    || risc0_zkp::TEST_HOOKS
+    || risc0_circuit_recursion::TEST_HOOKS;
 
 /// Reports the current version of this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

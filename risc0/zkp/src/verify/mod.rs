@@ -14,9 +14,55 @@
 
 //! Cryptographic algorithms for verifying a ZK proof of compute
 
+// Trace hooks (feature `trace`, [trace]): without the feature they expand to nothing.
+#[cfg(feature = "trace")]
+macro_rules! trace_value {
+    ($key:expr, $val:expr) => {
+        if $crate::verify::trace::active() {
+            $crate::verify::trace::value($key, $val)
+        }
+    };
+}
+#[cfg(not(feature = "trace"))]
+macro_rules! trace_value {
+    ($key:expr, $val:expr) => {
+        ()
+    };
+}
+#[cfg(feature = "trace")]
+macro_rules! trace_fail {
+    ($site:expr) => {
+        $crate::verify::trace::fail(|| $site)
+    };
+}
+#[cfg(not(feature = "trace"))]
+macro_rules! trace_fail {
+    ($site:expr) => {
+        ()
+    };
+}
+
+/// Names `site` as the failing check in the verifier's trace ([trace], feature `trace` of this
+/// crate) when one is being recorded; a no-op without the feature. For checks above this crate
+/// (the zkVM's receipt checks: `params`, `suite`, `statement(...)`), so they are named whenever
+/// this crate's `trace` is on, whatever the caller's own features.
+pub fn trace_fail_site(site: &'static str) {
+    let _ = site;
+    trace_fail!(site.into());
+}
+
+/// Records the value `value()` under `key` in the verifier's trace when one is being recorded
+/// ([trace_fail_site]'s companion; `value` runs only then).
+pub fn trace_value_with(key: &'static str, value: impl FnOnce() -> alloc::string::String) {
+    let _ = (key, &value);
+    trace_value!(key, value());
+}
+
 mod fri;
 mod merkle;
 mod read_iop;
+#[cfg(feature = "trace")]
+pub mod trace;
 
 use alloc::{vec, vec::Vec};
 use core::{
@@ -32,12 +78,13 @@ use risc0_core::field::{Elem, ExtElem, Field, RootsOfUnity};
 
 use crate::{
     adapter::{
-        CircuitCoreDef, ProtocolInfo, PROOF_SYSTEM_INFO, REGISTER_GROUP_ACCUM, REGISTER_GROUP_CODE,
+        CircuitCoreDef, ProtocolInfo, REGISTER_GROUP_ACCUM, REGISTER_GROUP_CODE,
         REGISTER_GROUP_DATA,
     },
     core::{digest::Digest, hash::HashSuite, log2_ceil},
+    params::{ParamsError, StarkParams},
     taps::TapSet,
-    INV_RATE, MAX_CYCLES_PO2, QUERIES,
+    QUOTIENT_SPLIT,
 };
 
 // If true, enable tracing of verifier internals.
@@ -88,6 +135,11 @@ pub enum VerificationError {
     UnresolvedAssumption {
         digest: Digest,
     },
+    /// A proof-of-work nonce whose hash lacks the required leading zero bits (site `"A"`, `"B"`
+    /// or `"query"`).
+    InvalidProofOfWork {
+        site: &'static str,
+    },
 }
 
 impl fmt::Debug for VerificationError {
@@ -132,6 +184,9 @@ impl fmt::Display for VerificationError {
             VerificationError::UnresolvedAssumption { digest } => {
                 write!(f, "receipt contains an unresolved assumption: {digest}")
             }
+            VerificationError::InvalidProofOfWork { site } => {
+                write!(f, "proof of work at site {site} is invalid")
+            }
         }
     }
 }
@@ -140,7 +195,7 @@ impl fmt::Display for VerificationError {
 impl std::error::Error for VerificationError {}
 
 trait VerifyParams<F: Field> {
-    const CHECK_SIZE: usize = INV_RATE * F::ExtElem::EXT_SIZE;
+    const CHECK_SIZE: usize = QUOTIENT_SPLIT * F::ExtElem::EXT_SIZE;
 }
 
 #[stability::unstable]
@@ -150,6 +205,7 @@ where
 {
     taps: &'a TapSet<'a>,
     suite: &'a HashSuite<F>,
+    params: StarkParams,
     iop: RefCell<ReadIOP<'a, F>>,
     po2: usize,
     tot_cycles: usize,
@@ -160,13 +216,38 @@ where
 impl<F: Field> VerifyParams<F> for Verifier<'_, F> {}
 
 impl<'a, F: Field> Verifier<'a, F> {
-    /// Start a new verification session.
+    /// Start a new verification session of the default protocol ([StarkParams::V1]).
     #[stability::unstable]
     pub fn new(taps: &'a TapSet<'a>, suite: &'a HashSuite<F>, seal: &'a [u32]) -> Self {
+        Self::new_with_params(taps, suite, seal, StarkParams::V1)
+    }
+
+    /// Start a new verification session of the protocol `params`, which the caller takes from
+    /// its trusted context (never from the seal).
+    ///
+    /// # Panics
+    ///
+    /// When `params` fail [StarkParams::check_suite] with `suite` (other values than their info
+    /// string's, or a suite they do not pair with); [verify_with_params] returns an error
+    /// instead.
+    #[stability::unstable]
+    pub fn new_with_params(
+        taps: &'a TapSet<'a>,
+        suite: &'a HashSuite<F>,
+        seal: &'a [u32],
+        params: StarkParams,
+    ) -> Self {
         trace_if_enabled!("Starting verify");
+        if let Err(e) = params.check_suite(suite) {
+            panic!(
+                "STARK parameters {} with the {} suite: {e}",
+                params.info, suite.name
+            );
+        }
         Self {
             taps,
             suite,
+            params,
             po2: 0,
             tot_cycles: 0,
             iop: RefCell::new(ReadIOP::new(seal, suite.rng.as_ref())),
@@ -183,12 +264,15 @@ impl<'a, F: Field> Verifier<'a, F> {
 
     #[stability::unstable]
     pub fn commit_circuit_info(&mut self, circuit_info: &ProtocolInfo) {
-        trace_if_enabled!("Verifying protocol={PROOF_SYSTEM_INFO} circuit {circuit_info}");
+        trace_if_enabled!(
+            "Verifying protocol={} circuit {circuit_info}",
+            self.params.info
+        );
         // At the start of the protocol, seed the Fiat-Shamir transcript with context information
         // about the proof system and circuit.
         let hashfn = self.suite.hashfn.as_ref();
         self.iop()
-            .commit(&hashfn.hash_elem_slice(&PROOF_SYSTEM_INFO.encode()));
+            .commit(&hashfn.hash_elem_slice(&self.params.info.encode()));
         self.iop()
             .commit(&hashfn.hash_elem_slice(&circuit_info.encode()));
     }
@@ -207,11 +291,17 @@ impl<'a, F: Field> Verifier<'a, F> {
             return Err(VerificationError::ReceiptFormatError);
         }
         let group_size = self.taps.group_size(reg_group_id);
-        let domain = INV_RATE * self.tot_cycles;
+        let domain = self.params.lde_inv_rate * self.tot_cycles;
         let hashfn = self.suite.hashfn.as_ref();
 
-        let merkle =
-            MerkleTreeVerifier::new(self.iop().deref_mut(), hashfn, domain, group_size, QUERIES)?;
+        let merkle = MerkleTreeVerifier::new(
+            self.iop().deref_mut(),
+            hashfn,
+            domain,
+            group_size,
+            self.params.queries,
+            group_tree_name(reg_group_id),
+        )?;
         self.merkle_verifiers[reg_group_id] = Some(merkle);
         let root = self.merkle_verifiers[reg_group_id].as_ref().unwrap().root();
         trace_if_enabled!(
@@ -224,8 +314,9 @@ impl<'a, F: Field> Verifier<'a, F> {
     /// Reads `elems` field elements of randomness from the IOP
     #[stability::unstable]
     pub fn read_rng(&mut self, elems: usize) -> Vec<F::Elem> {
-        let mix = (0..elems).map(|_| self.iop().random_elem()).collect();
+        let mix: Vec<F::Elem> = (0..elems).map(|_| self.iop().random_elem()).collect();
         trace_if_enabled!("Got mix values from IOP: {mix:?}");
+        trace_value!("mix", trace::elems(&mix));
         mix
     }
 
@@ -267,7 +358,7 @@ impl<'a, F: Field> Verifier<'a, F> {
             ret += num * divisor.inv();
         }
         let check_num = tot[combo_count] - combo_u[self.taps.tot_combo_backs];
-        let check_div = x - z.pow(INV_RATE);
+        let check_div = x - z.pow(QUOTIENT_SPLIT);
         ret += check_num * check_div.inv();
         ret
     }
@@ -295,17 +386,22 @@ impl<'a, F: Field> Verifier<'a, F> {
         // See DEEP-ALI protocol from DEEP-FRI paper for details on constraint mixing.
         let poly_mix = self.iop().random_ext_elem();
         trace_if_enabled!("Poly mix: {poly_mix:?}");
+        trace_value!("poly_mix", trace::ext(&poly_mix));
 
         let hashfn = self.suite.hashfn.as_ref();
-        let domain = INV_RATE * self.tot_cycles;
+        let domain = self.params.lde_inv_rate * self.tot_cycles;
         let check_merkle = MerkleTreeVerifier::new(
             self.iop().deref_mut(),
             hashfn,
             domain,
             Self::CHECK_SIZE,
-            QUERIES,
+            self.params.queries,
+            "check",
         )?;
         trace_if_enabled!("Check merkle root: {}", check_merkle.root());
+
+        // Proof-of-work site A: after the check root, before z (it divides only the DEEP term).
+        self.iop().verify_pow(self.params.site_a_pow_bits, "A")?;
 
         // Get a pseudorandom DEEP query point
         // See DEEP-ALI protocol from DEEP-FRI paper for details on DEEP query.
@@ -320,6 +416,7 @@ impl<'a, F: Field> Verifier<'a, F> {
 
         // NOTE: There is one ROU for each po2. If not, this will panic.
         trace_if_enabled!("Z = {z:?}");
+        trace_value!("z", trace::ext(&z));
         let back_one = F::Elem::ROU_REV[self.po2];
 
         // Read the U coeffs (the interpolations of the taps) + commit their hash.
@@ -328,7 +425,12 @@ impl<'a, F: Field> Verifier<'a, F> {
             .iop()
             .read_field_elem_slice(num_taps + Self::CHECK_SIZE)?;
         let hash_u = hashfn.hash_ext_elem_slice(coeff_u);
+        trace_value!("hash_u", trace::digest(&hash_u));
         self.iop().commit(&hash_u);
+
+        // Proof-of-work site B: after the commit of the DEEP evaluations, before the DEEP
+        // batching mix (it divides only the batching term).
+        self.iop().verify_pow(self.params.site_b_pow_bits, "B")?;
 
         // Now, convert U polynomials from coefficient form to evaluation form
         let mut cur_pos = 0;
@@ -378,7 +480,10 @@ impl<'a, F: Field> Verifier<'a, F> {
         let three = F::Elem::from_u64(3);
         check *= (F::ExtElem::from_subfield(&three) * z).pow(self.tot_cycles) - F::ExtElem::ONE;
         trace_if_enabled!("Check = {check:?}");
+        trace_value!("result", trace::ext(&result));
+        trace_value!("check", trace::ext(&check));
         if check != result {
+            trace_fail!("ali".into());
             #[cfg(feature = "std")]
             {
                 extern crate std;
@@ -392,6 +497,7 @@ impl<'a, F: Field> Verifier<'a, F> {
         // Set the mix value, pseudorandom value used for FRI batching
         let mix = self.iop().random_ext_elem();
         trace_if_enabled!("FRI mix = {mix:?}");
+        trace_value!("deep_mix", trace::ext(&mix));
 
         // Fill in
 
@@ -432,6 +538,7 @@ impl<'a, F: Field> Verifier<'a, F> {
             Self::CHECK_SIZE,
             "Miscalculated capacity for check_mix_pows"
         );
+        trace_value!("combo_u", trace::exts(&combo_u));
         let gen = <F::Elem as RootsOfUnity>::ROU_FWD[log2_ceil(domain)];
         let hashfn = self.suite.hashfn.as_ref();
         self.fri_verify(|idx| {
@@ -447,6 +554,7 @@ impl<'a, F: Field> Verifier<'a, F> {
                 .collect::<Result<Vec<_>,_>>()?;
             let check_row = check_merkle.verify(self.iop().deref_mut(), hashfn, idx)?;
             let ret = self.fri_eval_taps(&combo_u, check_row, back_one, x, z, &rows, &tap_mix_pows, &check_mix_pows);
+            trace_value!(alloc::format!("q.{}.deep", trace::query()), trace::ext(&ret));
             Ok(ret)
         })?;
         Ok(())
@@ -461,7 +569,9 @@ impl<'a, F: Field> Verifier<'a, F> {
         &mut self,
         size: usize,
     ) -> Result<(&'a [F::Elem], usize), VerificationError> {
-        let slice = self.iop().read_field_elem_slice(size + 1)?;
+        let slice: &[F::Elem] = self.iop().read_field_elem_slice(size + 1)?;
+        trace_value!("out", trace::elems(&slice[..size]));
+        trace_value!("po2", alloc::format!("{}", slice[size].to_u32_words()[0]));
         self.iop().commit(&self.suite.hashfn.hash_elem_slice(slice));
 
         // Extract the out buffer and po2 from slice while checking sizes.
@@ -471,8 +581,12 @@ impl<'a, F: Field> Verifier<'a, F> {
         let (&[po2], &[]) = po2_elem.to_u32_words().split_at(1) else {
             unreachable!("po2 elem is larger than u32");
         };
-        if po2 as usize > MAX_CYCLES_PO2 {
-            tracing::error!("po2 in seal is larger than the max po2: {po2} > {MAX_CYCLES_PO2}");
+        // Bounded by MAX_CYCLES_PO2 and by the field's roots of unity: the LDE domain
+        // (2^po2 * lde_inv_rate) needs its generator (k1 over BabyBear: po2 23 at most).
+        let max_po2 = self.params.max_po2(<F::Elem as RootsOfUnity>::MAX_ROU_PO2);
+        if po2 as usize > max_po2 {
+            tracing::error!("po2 in seal is larger than the max po2: {po2} > {max_po2}");
+            trace_fail!("format".into());
             return Err(VerificationError::ReceiptFormatError);
         }
         self.po2 = po2 as usize;
@@ -496,7 +610,9 @@ impl<'a, F: Field> Verifier<'a, F> {
 /// Verify a seal is valid for the given circuit, and code checking function.
 ///
 /// This version of `verify` has a fixed IOP protocol that's used by
-/// multiple circuits.
+/// multiple circuits, with the default parameters ([StarkParams::V1]) only: it refuses the
+/// `"keccak-256"` suite, whose seals are verified under [StarkParams::K1] with
+/// [verify_with_params].
 // Circuits that don't share this protocol may use [Verifier] directly once it's stabilized.
 pub fn verify<F, C, CheckCode>(
     circuit: &C,
@@ -509,11 +625,58 @@ where
     C: CircuitCoreDef<F>,
     CheckCode: Fn(u32, &Digest) -> Result<(), VerificationError>,
 {
+    verify_with_params(&StarkParams::V1, circuit, suite, seal, check_code)
+}
+
+/// [verify] under the protocol parameters `params`, which the caller takes from its trusted
+/// context (never from the seal). The transcript is seeded with `params.info`, so `params`
+/// must be exactly that info string's ([StarkParams::check_suite]): other values are a format
+/// error, and a suite they do not pair with (by name or by its RNG) an invalid hash suite.
+///
+/// `check_code(po2, code_root)` is the caller's check of the seal's po2 and code root; the
+/// verifier bounds the po2 only by [StarkParams::max_po2]. Under [StarkParams::K1] it must pin
+/// the Keccak identity stage's control ID, its po2 (17) and the control inclusion proof's shape
+/// and root, as risc0-zkvm's `check_keccak_identity_code` does; a check of the control ID alone
+/// lets a seal of the stage's code root at another po2 through to the query proof of work. The
+/// statement (the seal's output) is the caller's to check after this returns: a k1 seal that
+/// passes here can still state another inner control root. To verify a Keccak identity stage
+/// seal on its own, use risc0-zkvm's `verify_keccak_identity_seal`, which checks the code and
+/// the statement and returns the proven claim digest.
+pub fn verify_with_params<F, C, CheckCode>(
+    params: &StarkParams,
+    circuit: &C,
+    suite: &HashSuite<F>,
+    seal: &[u32],
+    check_code: CheckCode,
+) -> Result<(), VerificationError>
+where
+    F: Field,
+    C: CircuitCoreDef<F>,
+    CheckCode: Fn(u32, &Digest) -> Result<(), VerificationError>,
+{
+    if let Err(e) = params.check_suite(suite) {
+        tracing::error!(
+            "STARK parameters {} with the {} suite: {e}",
+            params.info,
+            suite.name
+        );
+        return Err(match e {
+            ParamsError::SuiteMismatch => {
+                trace_fail!("suite".into());
+                VerificationError::InvalidHashSuite
+            }
+            _ => {
+                trace_fail!("params".into());
+                VerificationError::ReceiptFormatError
+            }
+        });
+    }
     if seal.is_empty() {
+        trace_fail!("format".into());
         return Err(VerificationError::ReceiptFormatError);
     }
 
-    let mut verifier = Verifier::<F>::new(circuit.get_taps(), suite, seal);
+    let mut verifier = Verifier::<F>::new_with_params(circuit.get_taps(), suite, seal, *params);
     verifier.commit_circuit_info(&C::CIRCUIT_INFO);
 
     // Read the globals (i.e. outputs) from the IOP, and mix them into the Fiat-Shamir state.
@@ -529,7 +692,7 @@ where
 
     // Invoke the user-supplied verification function to ensure that
     // the code root of the merkle tree is as expected.
-    check_code(po2 as u32, code_root)?;
+    check_code(po2 as u32, code_root).inspect_err(|_| trace_fail!("control_id".into()))?;
 
     // Get merkle root for the data merkle tree.
     // The data merkle tree contains the execution trace of the program being run,
@@ -559,4 +722,133 @@ where
     // There should be nothing else in the IOP, so verify that's the case.
     verifier.iop().verify_complete()?;
     Ok(())
+}
+
+/// The trace's name of a register group's tree.
+fn group_tree_name(reg_group_id: usize) -> &'static str {
+    match reg_group_id {
+        REGISTER_GROUP_ACCUM => "accum",
+        REGISTER_GROUP_CODE => "code",
+        REGISTER_GROUP_DATA => "data",
+        _ => "group",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    use risc0_core::field::baby_bear::BabyBear;
+
+    use super::Verifier;
+    use crate::{
+        core::hash::{keccak::KeccakHashSuite, poseidon2::Poseidon2HashSuite, HashSuite},
+        params::StarkParams,
+        taps::{TapData, TapSet},
+    };
+
+    /// A tap set of the three register groups (the constructor reads only their number).
+    const TAPS: TapSet<'static> = TapSet {
+        taps: &[
+            TapData {
+                offset: 0,
+                back: 0,
+                group: 0,
+                combo: 0,
+                skip: 1,
+            },
+            TapData {
+                offset: 0,
+                back: 0,
+                group: 1,
+                combo: 0,
+                skip: 1,
+            },
+            TapData {
+                offset: 0,
+                back: 0,
+                group: 2,
+                combo: 0,
+                skip: 1,
+            },
+        ],
+        combo_taps: &[0],
+        combo_begin: &[0, 1],
+        group_begin: &[0, 1, 2, 3],
+        combos_count: 1,
+        reg_count: 3,
+        tot_combo_backs: 1,
+        group_names: &["accum", "code", "data"],
+    };
+
+    /// The constructor takes only parameters that pass [StarkParams::check] with the suite
+    /// (`verify_with_params` returns an error for the others): k1's label with other values, a
+    /// PoW width the verifier cannot check, and each generation with the other's suite panic.
+    #[test]
+    fn new_with_params_checks_the_params() {
+        let seal = [0u32; 8];
+        let new = |p: StarkParams, suite: HashSuite<BabyBear>| {
+            catch_unwind(AssertUnwindSafe(|| {
+                Verifier::new_with_params(&TAPS, &suite, &seal, p);
+            }))
+            .is_ok()
+        };
+        let keccak = KeccakHashSuite::new_suite;
+        let poseidon2 = Poseidon2HashSuite::new_suite;
+        assert!(new(StarkParams::K1, keccak()));
+        assert!(new(StarkParams::V1, poseidon2()));
+        let mut weak = StarkParams::K1;
+        weak.queries = 1;
+        weak.query_pow_bits = 0;
+        assert!(!new(weak, keccak()));
+        let mut pow65 = StarkParams::K1;
+        pow65.query_pow_bits = 65;
+        assert!(!new(pow65, keccak()));
+        assert!(!new(StarkParams::V1, keccak()));
+        assert!(!new(StarkParams::K1, poseidon2()));
+        // A suite pairs by its RNG as well as by its name.
+        let mut keccak_as_poseidon2 = keccak();
+        keccak_as_poseidon2.name = "poseidon2".into();
+        assert!(!new(StarkParams::V1, keccak_as_poseidon2));
+        let mut poseidon2_as_keccak = poseidon2();
+        poseidon2_as_keccak.name = "keccak-256".into();
+        assert!(!new(StarkParams::K1, poseidon2_as_keccak));
+        // The default protocol's constructor too.
+        let suite = keccak();
+        assert!(catch_unwind(AssertUnwindSafe(|| {
+            Verifier::new(&TAPS, &suite, &seal);
+        }))
+        .is_err());
+    }
+
+    /// A proof-of-work width above 64 bits, which only a caller can choose, is a format error
+    /// at the `params` site, not a panic.
+    #[test]
+    fn verify_pow_refuses_widths_above_64_bits() {
+        use crate::verify::{ReadIOP, VerificationError};
+
+        let suite = KeccakHashSuite::new_suite();
+        let seal = [0u32; 4];
+        for bits in [65, 96, u32::MAX] {
+            let res = catch_unwind(AssertUnwindSafe(|| {
+                #[cfg(feature = "trace")]
+                let (res, t) = crate::verify::trace::with_trace(|| {
+                    ReadIOP::<BabyBear>::new(&seal, suite.rng.as_ref()).verify_pow(bits, "A")
+                });
+                #[cfg(not(feature = "trace"))]
+                let res = ReadIOP::<BabyBear>::new(&seal, suite.rng.as_ref()).verify_pow(bits, "A");
+                #[cfg(feature = "trace")]
+                assert_eq!(t.site.as_deref(), Some("params"));
+                res
+            }))
+            .expect("no panic");
+            assert_eq!(res, Err(VerificationError::ReceiptFormatError), "{bits}");
+        }
+        // 64 bits reads the nonce and checks it.
+        let res = ReadIOP::<BabyBear>::new(&seal, suite.rng.as_ref()).verify_pow(64, "A");
+        assert_eq!(
+            res,
+            Err(VerificationError::InvalidProofOfWork { site: "A" })
+        );
+    }
 }

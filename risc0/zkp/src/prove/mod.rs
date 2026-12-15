@@ -22,6 +22,7 @@
 mod fri;
 mod merkle;
 pub mod poly_group;
+pub mod pow;
 pub mod prover;
 pub mod soundness;
 pub mod write_iop;

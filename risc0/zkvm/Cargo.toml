@@ -124,6 +124,12 @@ typetag = { version = "0.2", optional = true }
 
 [dev-dependencies]
 bincode = "1.3"
+# The Keccak identity stage's replayed and injected seals (host/recursion/tests_keccak.rs).
+risc0-circuit-recursion = { workspace = true, features = ["fault-injection"] }
+# The verifier model's verdicts on the replayed seal (tests_keccak.rs), with its default
+# features (no test hook of its own).
+risc0-evm-model = { path = "../evm-model" }
+risc0-zkp = { workspace = true, features = ["fault-injection", "trace"] }
 chrono = { version = "0.4", default-features = false, features = ["serde"] }
 ciborium = "0.2"
 clap = { version = "4.5", features = ["derive"] }
@@ -202,6 +208,10 @@ intel = [
 ]
 default = ["client", "bonsai"]
 r0vm-ver-compat = []
+# Test hook: risc0_zkp's verifier trace (the receipt-level sites `params`, `suite` and
+# `statement(...)` are named whenever risc0-zkp's `trace` is on, as with this feature). Off in
+# every release build.
+trace = ["risc0-zkp/trace", "std"]
 disable-dev-mode = []
 # This flag uses the docker environment to build test guests such as multi-test
 # to ensure accurate cycle and segment counts. Tests that have been gated on
