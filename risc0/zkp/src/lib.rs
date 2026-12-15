@@ -21,10 +21,13 @@ extern crate alloc;
 
 pub mod adapter;
 pub mod core;
+#[cfg(feature = "fault-injection")]
+pub mod fault;
 #[cfg(feature = "prove")]
 pub mod hal;
 pub mod layout;
 mod merkle;
+pub mod params;
 #[cfg(feature = "prove")]
 pub mod prove;
 pub mod taps;
@@ -45,6 +48,12 @@ pub const MIN_PO2: usize = core::log2_ceil(1 + ZK_CYCLES);
 /// Inverse of Reed-Solomon Expansion Rate
 pub const INV_RATE: usize = 4;
 
+/// The number of parts the constraint quotient (the check polynomial, degree < 4n) is split
+/// into: [QUOTIENT_SPLIT] · EXT_SIZE check columns, evaluated at `z^QUOTIENT_SPLIT`. Fixed for
+/// every [params::StarkParams]; the LDE rate is separate ([params::StarkParams::lde_inv_rate]),
+/// although the default protocol's equals it.
+pub const QUOTIENT_SPLIT: usize = 4;
+
 const FRI_FOLD_PO2: usize = 4;
 
 /// FRI folding factor is 2 ^ FRI_FOLD_PO2
@@ -52,3 +61,12 @@ pub const FRI_FOLD: usize = 1 << FRI_FOLD_PO2;
 
 /// FRI continues until the degree of the FRI polynomial reaches FRI_MIN_DEGREE
 const FRI_MIN_DEGREE: usize = 256;
+
+/// Whether this build of the crate has a test hook on (`fault-injection`, `trace` or
+/// `circuit_debug`), features that only tests enable: a release binary can assert that it is
+/// false (`.github/scripts/check-test-hooks-off.sh` checks the release builds' features).
+pub const TEST_HOOKS: bool = cfg!(any(
+    feature = "fault-injection",
+    feature = "trace",
+    feature = "circuit_debug"
+));

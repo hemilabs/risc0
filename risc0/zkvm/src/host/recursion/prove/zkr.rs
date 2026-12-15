@@ -17,6 +17,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, bail, Result};
 use risc0_circuit_recursion::{
     control_id::{BN254_IDENTITY_CONTROL_ID, POSEIDON2_CONTROL_IDS, SHA256_CONTROL_IDS},
+    control_id_keccak256::{KECCAK_IDENTITY_CONTROL_ID, KECCAK_IDENTITY_PO2},
     prove::Program,
 };
 use risc0_zkp::{core::digest::Digest, MAX_CYCLES_PO2, MIN_CYCLES_PO2};
@@ -24,6 +25,16 @@ use risc0_zkp::{core::digest::Digest, MAX_CYCLES_PO2, MIN_CYCLES_PO2};
 use crate::RECURSION_PO2;
 
 fn get_zkr(name: &str, hashfn: &str) -> Result<(Arc<Program>, Digest)> {
+    // The Keccak identity stage: only identity.zkr, at its own po2, with its pinned control ID.
+    if hashfn == "keccak-256" {
+        if name != "identity.zkr" {
+            bail!("no control id found for {name} with {hashfn}");
+        }
+        return Ok((
+            risc0_circuit_recursion::prove::zkr::get_zkr_shared(name, KECCAK_IDENTITY_PO2)?,
+            KECCAK_IDENTITY_CONTROL_ID,
+        ));
+    }
     let control_ids: &[(&str, Digest)] = match hashfn {
         "poseidon2" => &POSEIDON2_CONTROL_IDS,
         "sha-256" => &SHA256_CONTROL_IDS,
@@ -32,7 +43,7 @@ fn get_zkr(name: &str, hashfn: &str) -> Result<(Arc<Program>, Digest)> {
     };
 
     Ok((
-        risc0_circuit_recursion::prove::zkr::get_zkr(name, RECURSION_PO2)?.into(),
+        risc0_circuit_recursion::prove::zkr::get_zkr_shared(name, RECURSION_PO2)?,
         control_ids
             .iter()
             .copied()

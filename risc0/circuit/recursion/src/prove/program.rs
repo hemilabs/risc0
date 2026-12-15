@@ -15,9 +15,13 @@
 use anyhow::Result;
 
 use risc0_zkp::{
-    core::{digest::Digest, hash::HashSuite},
+    core::{
+        digest::Digest,
+        hash::{keccak::KECCAK_SUITE_NAME, HashSuite},
+    },
     field::baby_bear::{BabyBear, BabyBearElem},
     hal::{self, Hal},
+    params::StarkParams,
     prove::poly_group::PolyGroup,
     ZK_CYCLES,
 };
@@ -71,22 +75,65 @@ impl Program {
     /// Given a [Program] for the recursion circuit, compute the control ID as the FRI Merkle root
     /// of the code group. This uniquely identifies the program running on the recursion circuit
     /// (e.g. lift_20 or join)
+    ///
+    /// The protocol is the one `hash_suite` pairs with: [StarkParams::K1] for the `"keccak-256"`
+    /// suite (the Keccak identity stage's rate, on the CPU), [StarkParams::V1] for every other.
     pub fn compute_control_id(&self, hash_suite: HashSuite<BabyBear>) -> Result<Digest> {
+        if hash_suite.name == KECCAK_SUITE_NAME {
+            return self.compute_control_id_with_params(hash_suite, &StarkParams::K1);
+        }
+        self.compute_control_id_v1(hash_suite)
+    }
+
+    /// [Self::compute_control_id] under [StarkParams::V1], on the build's GPU if it has one.
+    fn compute_control_id_v1(&self, hash_suite: HashSuite<BabyBear>) -> Result<Digest> {
         #[cfg(feature = "cuda")]
-        let digest =
-            self.compute_control_id_inner(&hal::cuda::CudaHal::new_from_hash_suite(hash_suite)?);
+        let digest = self.compute_control_id_inner(
+            &hal::cuda::CudaHal::new_from_hash_suite(hash_suite)?,
+            &StarkParams::V1,
+        );
 
         #[cfg(feature = "rocm")]
-        let digest =
-            self.compute_control_id_inner(&hal::hip::HipHal::new_from_hash_suite(hash_suite)?);
+        let digest = self.compute_control_id_inner(
+            &hal::hip::HipHal::new_from_hash_suite(hash_suite)?,
+            &StarkParams::V1,
+        );
 
         #[cfg(not(any(feature = "cuda", feature = "rocm")))]
-        let digest = self.compute_control_id_inner(&hal::cpu::CpuHal::new(hash_suite));
+        let digest =
+            self.compute_control_id_inner(&hal::cpu::CpuHal::new(hash_suite), &StarkParams::V1);
 
         Ok(digest)
     }
 
-    fn compute_control_id_inner(&self, hal: &impl Hal<Elem = BabyBearElem>) -> Digest {
+    /// [Self::compute_control_id] under the protocol `params`: the code group's Merkle root at
+    /// that protocol's LDE rate. Other protocols than [StarkParams::V1] prove on the CPU only,
+    /// so their control IDs are computed on the CPU HAL in every build. Fails for parameters
+    /// that do not pair with the suite ([StarkParams::check_suite]): no seal commits to such a
+    /// root.
+    pub fn compute_control_id_with_params(
+        &self,
+        hash_suite: HashSuite<BabyBear>,
+        params: &StarkParams,
+    ) -> Result<Digest> {
+        params.check_suite(&hash_suite).map_err(|e| {
+            anyhow::anyhow!(
+                "control ID under {} with the {} suite: {e}",
+                params.info,
+                hash_suite.name
+            )
+        })?;
+        if *params == StarkParams::V1 {
+            return self.compute_control_id_v1(hash_suite);
+        }
+        Ok(self.compute_control_id_inner(&hal::cpu::CpuHal::new(hash_suite), params))
+    }
+
+    fn compute_control_id_inner(
+        &self,
+        hal: &impl Hal<Elem = BabyBearElem>,
+        params: &StarkParams,
+    ) -> Digest {
         let cycles = 1 << self.po2;
 
         let mut code = vec![BabyBearElem::default(); cycles * self.code_size];
@@ -101,7 +148,15 @@ impl Program {
         hal.batch_interpolate_ntt(&coeffs, self.code_size);
         hal.zk_shift(&coeffs, self.code_size);
         // Make the poly-group & extract the root
-        let code_group = PolyGroup::new(hal, coeffs, self.code_size, cycles, "code");
+        let code_group = PolyGroup::new_with_params(
+            hal,
+            coeffs,
+            self.code_size,
+            cycles,
+            "code",
+            params.lde_inv_rate,
+            params.queries,
+        );
         let root = *code_group.merkle.root();
         tracing::trace!("Computed recursion code: {root:?}");
         root

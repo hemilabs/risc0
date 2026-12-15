@@ -22,6 +22,7 @@
 //!  * starts the image's gnark `prover` early (it spends ~1 s loading the
 //!    constraint system and proving key) and feeds it the witness through a
 //!    named pipe in the mounted work directory.
+//!
 //! The prover, proving key and circuit are the pinned image's, so proofs are
 //! unchanged. If the rzup component is missing, the caller falls back to the
 //! plain Docker path.
@@ -37,7 +38,7 @@ use std::{
     io::{BufWriter, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -98,26 +99,158 @@ fn to_u(x: &Fr) -> U254 {
     U254::from_limbs(x.into_bigint().0)
 }
 
-static PROGRAM: OnceLock<std::result::Result<Program, String>> = OnceLock::new();
+/// The built program (item W7-G1: releasable, see [release]). A failed first build is remembered
+/// for the life of the process (as the `OnceLock` before it did); a failed rebuild after a
+/// release is not (fix round 2, as `metal_witness`'s graph): that call fails, the next one tries
+/// again.
+static PROGRAM: Mutex<Option<Arc<Program>>> = Mutex::new(None);
+static PROGRAM_BUILD: Mutex<()> = Mutex::new(());
+static PROGRAM_FAILED: OnceLock<String> = OnceLock::new();
+static PROGRAM_BUILT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn graph_path() -> Result<PathBuf> {
     Ok(super::component::component_dir()?.join("stark_verify_graph.bin"))
 }
 
-fn build_program() -> Result<Program> {
-    let t0 = std::time::Instant::now();
-    let bytes = std::fs::read(graph_path()?).context("failed to read the witness graph")?;
-    let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes));
+/// Whether the graph build uses the item G13 shortcuts (`RISC0_G16_GRAPH_MEMO=0` is the pre-G13
+/// build, upstream release-3.1's; any other value turns them on): one inverse per distinct
+/// constant instead of one per Div node (the rzup graph has 3.55M Div-by-constant nodes over
+/// 2,134 constants: ~4.1 s of inversions), the SHA-256 check overlapped with the parse, and the
+/// per-node translation in parallel. The program is identical either way. Unset:
+/// [MEMO_DEFAULT].
+pub(crate) fn memo_enabled() -> bool {
+    memo_from(std::env::var("RISC0_G16_GRAPH_MEMO").ok().as_deref())
+}
+
+/// A Metal build (the `metal` feature, which only builds on macOS/iOS).
+const METAL_BUILD: bool = cfg!(all(
+    feature = "metal",
+    any(target_os = "macos", target_os = "ios")
+));
+
+/// W10-GATE: the G13 build is the default only in Metal builds; Intel builds (which compile this
+/// file too) keep upstream release-3.1's build unless `RISC0_G16_GRAPH_MEMO` opts in.
+const MEMO_DEFAULT: bool = METAL_BUILD;
+
+fn memo_from(knob: Option<&str>) -> bool {
+    match knob {
+        None => MEMO_DEFAULT,
+        Some(v) => v != "0",
+    }
+}
+
+/// SHA-256 of `bytes`, checked against [GRAPH_SHA256].
+pub(crate) fn check_graph_digest(bytes: &[u8]) -> Result<()> {
+    let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(bytes));
     if !digest.starts_with(GRAPH_SHA256) {
         bail!("unexpected witness graph (sha256 {digest}); expected rzup risc0-groth16 0.2.0");
     }
-    let (nodes_box, signals, input_mapping) = deserialize_witnesscalc_graph_from_bytes(&bytes)
-        .map_err(|e| anyhow!("failed to parse the witness graph: {e:?}"))?;
-    let nodes = nodes_box
-        .as_any()
-        .downcast_ref::<Nodes<U254, VecNodes>>()
-        .ok_or_else(|| anyhow!("unexpected witness graph node type"))?;
-    // The seal is the only input signal ("iop"), K_SEAL_ELEMS long.
+    Ok(())
+}
+
+/// Item W7-G1: the identity of the graph file whose digest this process has checked (device,
+/// inode, size, modification and status-change times, from `fstat` of the file that was read).
+/// A releasable graph is rebuilt for every wrap on small Macs; the SHA-256 (~0.5 s in `sha2`,
+/// the longest leg of a build) is then skipped while the file is unchanged.
+/// `RISC0_G16_GRAPH_REVERIFY=1` checks it on every build.
+static VERIFIED: Mutex<Option<[i64; 7]>> = Mutex::new(None);
+
+#[cfg(unix)]
+fn file_id(meta: &std::fs::Metadata) -> [i64; 7] {
+    use std::os::unix::fs::MetadataExt as _;
+    [
+        meta.dev() as i64,
+        meta.ino() as i64,
+        meta.size() as i64,
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+    ]
+}
+
+/// Elsewhere (Intel builds on Windows): size and modification time.
+#[cfg(not(unix))]
+fn file_id(meta: &std::fs::Metadata) -> [i64; 7] {
+    let m = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    [
+        meta.len() as i64,
+        m.map_or(0, |d| d.as_secs() as i64),
+        m.map_or(0, |d| d.subsec_nanos() as i64),
+        0,
+        0,
+        0,
+        0,
+    ]
+}
+
+fn reverify() -> bool {
+    std::env::var("RISC0_G16_GRAPH_REVERIFY").as_deref() == Ok("1")
+}
+
+/// Read the witness graph, check its digest (in parallel with the parse when `overlap`; skipped
+/// when this process already checked the unchanged file, see [VERIFIED]) and parse it. Returns
+/// the parsed graph and the read / parse times.
+#[allow(clippy::type_complexity)]
+pub(crate) fn read_graph(
+    overlap: bool,
+) -> Result<(
+    Box<dyn circom_witnesscalc::graph::NodesInterface>,
+    Vec<usize>,
+    circom_witnesscalc::InputSignalsInfo,
+    [std::time::Duration; 2],
+)> {
+    let t0 = std::time::Instant::now();
+    let (bytes, id) = {
+        use std::io::Read as _;
+        let mut f = File::open(graph_path()?).context("failed to open the witness graph")?;
+        let meta = f.metadata().context("failed to stat the witness graph")?;
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        f.read_to_end(&mut bytes)
+            .context("failed to read the witness graph")?;
+        (bytes, file_id(&meta))
+    };
+    let t_read = t0.elapsed();
+    let known = !reverify() && *VERIFIED.lock().unwrap_or_else(|e| e.into_inner()) == Some(id);
+    let parse = |bytes: &[u8]| {
+        deserialize_witnesscalc_graph_from_bytes(bytes)
+            .map_err(|e| anyhow!("failed to parse the witness graph: {e:?}"))
+    };
+    let parsed = if known {
+        parse(&bytes)?
+    } else if overlap {
+        std::thread::scope(|sc| {
+            let digest = sc.spawn(|| check_graph_digest(&bytes));
+            let parsed = parse(&bytes);
+            digest
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("witness graph digest thread panicked")))?;
+            parsed
+        })?
+    } else {
+        check_graph_digest(&bytes)?;
+        parse(&bytes)?
+    };
+    if !known {
+        *VERIFIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+    }
+    let (nodes, signals, input_mapping) = parsed;
+    Ok((
+        nodes,
+        signals,
+        input_mapping,
+        [t_read, t0.elapsed() - t_read],
+    ))
+}
+
+/// The seal's input signal: (offset, length), checked (the seal is the only input, "iop",
+/// K_SEAL_ELEMS long).
+pub(crate) fn seal_input(
+    input_mapping: &circom_witnesscalc::InputSignalsInfo,
+) -> Result<(usize, usize)> {
     if input_mapping.len() != 1 {
         bail!(
             "witness graph has {} input signals, expected 1",
@@ -128,30 +261,75 @@ fn build_program() -> Result<Program> {
     if input_len != K_SEAL_ELEMS {
         bail!("witness graph input has {input_len} elements, expected {K_SEAL_ELEMS}");
     }
+    Ok((input_offset, input_len))
+}
+
+fn build_program() -> Result<Program> {
+    let t0 = std::time::Instant::now();
+    let memo = memo_enabled();
+    let (nodes_box, signals, input_mapping, [t_read, t_parse]) = read_graph(memo)?;
+    let nodes = nodes_box
+        .as_any()
+        .downcast_ref::<Nodes<U254, VecNodes>>()
+        .ok_or_else(|| anyhow!("unexpected witness graph node type"))?;
+    let (input_offset, input_len) = seal_input(&input_mapping)?;
+    let t1 = std::time::Instant::now();
     let n = nodes.nodes.len();
-    let all: Vec<Node> = (0..n).map(|i| nodes.nodes.get(i).unwrap()).collect();
     let consts: Vec<Fr> = nodes.constants.iter().map(to_fr).collect();
     // Division by a constant becomes multiplication by its inverse.
-    let prog = all
-        .iter()
-        .map(|nd| match *nd {
-            Node::Input(_) | Node::Constant(_) | Node::Unknown => Op::Leaf,
-            Node::Op(Operation::Mul, a, b) => Op::Mul(a, b),
-            Node::Op(Operation::Add, a, b) => Op::Add(a, b),
-            Node::Op(Operation::Sub, a, b) => Op::Sub(a, b),
-            Node::Op(Operation::Div, a, b) => match all[b] {
-                Node::Constant(c) => Op::MulC(a, consts[c].inverse().unwrap_or(Fr::zero())),
-                _ => Op::Gen,
-            },
+    let translate = |nd: &Node, inv: &dyn Fn(usize) -> Fr, all: &dyn Fn(usize) -> Node| match *nd {
+        Node::Input(_) | Node::Constant(_) | Node::Unknown => Op::Leaf,
+        Node::Op(Operation::Mul, a, b) => Op::Mul(a, b),
+        Node::Op(Operation::Add, a, b) => Op::Add(a, b),
+        Node::Op(Operation::Sub, a, b) => Op::Sub(a, b),
+        Node::Op(Operation::Div, a, b) => match all(b) {
+            Node::Constant(c) => Op::MulC(a, inv(c)),
             _ => Op::Gen,
-        })
-        .collect();
+        },
+        _ => Op::Gen,
+    };
+    let (all, prog): (Vec<Node>, Vec<Op>) = if memo {
+        // One inverse per distinct constant (2,134 for the rzup graph).
+        let inverses: Vec<Fr> = consts
+            .par_iter()
+            .map(|c| c.inverse().unwrap_or(Fr::zero()))
+            .collect();
+        let all: Vec<Node> = (0..n)
+            .into_par_iter()
+            .map(|i| nodes.nodes.get(i).unwrap())
+            .collect();
+        let prog = all
+            .par_iter()
+            .map(|nd| translate(nd, &|c| inverses[c], &|b| all[b]))
+            .collect();
+        (all, prog)
+    } else {
+        let all: Vec<Node> = (0..n).map(|i| nodes.nodes.get(i).unwrap()).collect();
+        let prog = all
+            .iter()
+            .map(|nd| {
+                translate(nd, &|c| consts[c].inverse().unwrap_or(Fr::zero()), &|b| {
+                    all[b]
+                })
+            })
+            .collect();
+        (all, prog)
+    };
     let prime = nodes.ff.prime;
     let ff = nodes.ff.clone();
-    tracing::debug!(
-        "groth16 witness graph prepared in {:.1} ms ({n} nodes)",
-        t0.elapsed().as_secs_f64() * 1000.0
+    let msg = format!(
+        "groth16 witness graph prepared in {:.1} ms (read {:.1}, digest + parse {:.1}, program \
+         {:.1}; {n} nodes, {} constants, memo {memo})",
+        t0.elapsed().as_secs_f64() * 1000.0,
+        t_read.as_secs_f64() * 1000.0,
+        t_parse.as_secs_f64() * 1000.0,
+        t1.elapsed().as_secs_f64() * 1000.0,
+        consts.len(),
     );
+    tracing::debug!("{msg}");
+    if METAL_BUILD && std::env::var_os("RISC0_VERBOSE").is_some() {
+        eprintln!("[groth16] {msg}");
+    }
     Ok(Program {
         nodes: all,
         prog,
@@ -164,11 +342,54 @@ fn build_program() -> Result<Program> {
     })
 }
 
-fn program() -> Result<&'static Program> {
+fn program() -> Result<Arc<Program>> {
+    if let Some(e) = PROGRAM_FAILED.get() {
+        return Err(anyhow!("{e}"));
+    }
+    if let Some(p) = PROGRAM.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Ok(p);
+    }
+    let _build = PROGRAM_BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = PROGRAM.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Ok(p);
+    }
+    if let Some(e) = PROGRAM_FAILED.get() {
+        return Err(anyhow!("{e}"));
+    }
+    match build_program() {
+        Ok(p) => {
+            let p = Arc::new(p);
+            *PROGRAM.lock().unwrap_or_else(|e| e.into_inner()) = Some(p.clone());
+            PROGRAM_BUILT.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(p)
+        }
+        Err(e) if PROGRAM_BUILT.load(std::sync::atomic::Ordering::Relaxed) => {
+            Err(e.context("witness program rebuild after a release failed"))
+        }
+        Err(e) => {
+            let e = PROGRAM_FAILED.get_or_init(|| format!("{e:#}"));
+            Err(anyhow!("{e}"))
+        }
+    }
+}
+
+/// Item W7-G1: drop the built program (the next use rebuilds it from the file; its digest is
+/// remembered). A caller still using it keeps it alive until it is done. Returns whether one was
+/// cached.
+#[cfg_attr(not(feature = "metal"), allow(dead_code))]
+pub(crate) fn release() -> bool {
+    let p = PROGRAM.lock().unwrap_or_else(|e| e.into_inner()).take();
+    p.is_some()
+}
+
+/// Whether a program is cached and nobody else holds it (what [release] may free at once).
+#[cfg_attr(not(feature = "metal"), allow(dead_code))]
+pub(crate) fn idle_cached() -> bool {
     PROGRAM
-        .get_or_init(|| build_program().map_err(|e| format!("{e:#}")))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .map_err(|e| anyhow!("{e}"))
+        .is_some_and(|p| Arc::strong_count(p) == 1)
 }
 
 /// Read, check and precompile the witness graph (~1 s); call early on a
@@ -179,7 +400,7 @@ pub(crate) fn preload() -> Result<()> {
 
 /// Seal words -> circuit input values (same as seal_to_json + the C++
 /// generator's JSON parsing).
-fn seal_inputs(seal_bytes: &[u8]) -> Result<Vec<U254>> {
+pub(crate) fn seal_inputs(seal_bytes: &[u8]) -> Result<Vec<U254>> {
     if seal_bytes.len() != K_SEAL_WORDS * 4 {
         bail!(
             "identity_p254 seal has {} bytes, expected {}",
@@ -210,7 +431,7 @@ fn seal_inputs(seal_bytes: &[u8]) -> Result<Vec<U254>> {
 /// elements (the GPU prover's input).
 pub(crate) fn witness(seal_bytes: &[u8]) -> Result<Vec<wtns_file::FieldElement<32>>> {
     let prog = program()?;
-    witness_elements(prog, &seal_inputs(seal_bytes)?)
+    witness_elements(&prog, &seal_inputs(seal_bytes)?)
 }
 
 /// Evaluate the witness and write it in .wtns format to `out`.
@@ -372,7 +593,7 @@ pub(crate) fn shrink_wrap(seal_bytes: &[u8]) -> Result<Seal> {
     let inputs = seal_inputs(seal_bytes)?;
     {
         let fifo = prover.fifo.take().unwrap();
-        write_witness(prog, &inputs, BufWriter::with_capacity(1 << 20, fifo))?;
+        write_witness(&prog, &inputs, BufWriter::with_capacity(1 << 20, fifo))?;
     }
     let t_wit = t0.elapsed();
     let output = prover
@@ -398,4 +619,22 @@ pub(crate) fn shrink_wrap(seal_bytes: &[u8]) -> Result<Seal> {
     );
     let proof_json: ProofJson = serde_json::from_str(&contents)?;
     proof_json.try_into()
+}
+
+/// W10-GATE: the G13 graph build is the default only in Metal builds.
+#[cfg(test)]
+mod w10_gate_tests {
+    use super::*;
+
+    #[test]
+    fn memo_default_is_metal_only() {
+        let metal = cfg!(all(
+            feature = "metal",
+            any(target_os = "macos", target_os = "ios")
+        ));
+        assert_eq!(MEMO_DEFAULT, metal);
+        assert_eq!(memo_from(None), metal);
+        assert!(!memo_from(Some("0")));
+        assert!(memo_from(Some("1")));
+    }
 }

@@ -48,6 +48,15 @@ const CTRL_CACHE_CAP: usize = 4;
 type HostCtrlCache = Vec<(super::CtrlKey, Arc<Vec<BabyBearElem>>)>;
 static CTRL_CACHE: LazyLock<Mutex<HostCtrlCache>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
+/// The host ctrl cache, poison-tolerant (C10): every entry is inserted whole, so a panic on
+/// another thread while it held the lock cannot leave a torn entry, and a poisoned lock must not
+/// fail every later proof of the process.
+pub(crate) fn ctrl_cache() -> std::sync::MutexGuard<'static, HostCtrlCache> {
+    CTRL_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn ctrl_matches(ctrl: &[BabyBearElem], zkr: &Program, total_cycles: usize) -> bool {
     use rayon::prelude::*;
     let ctrl_size = zkr.code_size;
@@ -66,9 +75,7 @@ fn ctrl_matches(ctrl: &[BabyBearElem], zkr: &Program, total_cycles: usize) -> bo
 pub(crate) fn host_ctrl_for(zkr: &Program) -> Arc<Vec<BabyBearElem>> {
     let total_cycles = 1usize << zkr.po2;
     let key = super::ctrl_cache_key(zkr);
-    let hit = CTRL_CACHE
-        .lock()
-        .unwrap()
+    let hit = ctrl_cache()
         .iter()
         .find(|e| e.0 == key)
         .map(|e| e.1.clone());
@@ -93,7 +100,7 @@ pub(crate) fn host_ctrl_for(zkr: &Program) -> Arc<Vec<BabyBearElem>> {
             });
     }
     let v = Arc::new(v);
-    let mut cache = CTRL_CACHE.lock().unwrap();
+    let mut cache = ctrl_cache();
     cache.retain(|e| e.0 != key);
     if cache.len() >= CTRL_CACHE_CAP {
         cache.remove(0);
@@ -110,20 +117,34 @@ pub(crate) fn host_ctrl_for(zkr: &Program) -> Arc<Vec<BabyBearElem>> {
 /// i.e. it compares two independently computed witnesses (unlike the host
 /// shadow check, which only compares a buffer with its own upload source).
 fn prewitgen_check_due(key: super::CtrlKey) -> bool {
-    static CHECKED: LazyLock<Mutex<Vec<super::CtrlKey>>> = LazyLock::new(|| Mutex::new(Vec::new()));
     match std::env::var("RISC0_RECURSION_PREWITGEN_CHECK").as_deref() {
         Ok("0") => false,
         Ok("1") | Ok("always") => true,
-        Ok("once") => {
-            let mut c = CHECKED.lock().unwrap();
-            if c.contains(&key) {
-                false
-            } else {
-                c.push(key);
-                true
-            }
-        }
+        Ok("once") => first_prewitgen_check(key),
         _ => std::env::var_os("RISC0_RECURSION_SHADOW_CHECK").is_some(),
+    }
+}
+
+/// Programs already checked by `RISC0_RECURSION_PREWITGEN_CHECK=once` in this process.
+static PREWITGEN_CHECKED: LazyLock<Mutex<Vec<super::CtrlKey>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// The set of checked programs, poison-tolerant (C10): an entry is pushed whole, so a poisoned
+/// lock holds no torn state and must not fail every later proof of the process.
+pub(crate) fn prewitgen_checked() -> std::sync::MutexGuard<'static, Vec<super::CtrlKey>> {
+    PREWITGEN_CHECKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// True the first time `key` is seen (`RISC0_RECURSION_PREWITGEN_CHECK=once`).
+pub(crate) fn first_prewitgen_check(key: super::CtrlKey) -> bool {
+    let mut c = prewitgen_checked();
+    if c.contains(&key) {
+        false
+    } else {
+        c.push(key);
+        true
     }
 }
 
@@ -151,18 +172,229 @@ pub(crate) struct HostChains {
     pub pinned: Option<[usize; 5]>,
 }
 
-#[cfg(any(feature = "cuda", feature = "rocm"))]
+#[cfg(any(feature = "cuda", feature = "rocm", feature = "metal"))]
 fn pinned_ptr<T>(p: Option<&super::pinned::PinnedTrace>, i: usize) -> Option<*const T> {
     p.map(|p| p.ptr::<T>(i))
 }
 
-#[cfg(not(any(feature = "cuda", feature = "rocm")))]
+#[cfg(not(any(feature = "cuda", feature = "rocm", feature = "metal")))]
 fn pinned_ptr<T>(_p: Option<&()>, _i: usize) -> Option<*const T> {
     None
 }
 
-/// Chains at least this long run on the host.
+/// Chains at least this long run on the host (default; on Metal builds
+/// `RISC0_REC_HOST_CHAIN_MIN_LEN` overrides it, read once, for the C12 retune).
 const HOST_CHAIN_MIN_LEN: usize = 16;
+
+/// A Metal build (the `metal` feature, which only builds on macOS/iOS). W10-GATE: the fork's
+/// changes that are not Metal code are on by default only when this is true.
+pub(crate) const METAL_BUILD: bool = cfg!(all(
+    feature = "metal",
+    any(target_os = "macos", target_os = "ios")
+));
+
+/// [HOST_CHAIN_MIN_LEN], or on Metal builds `RISC0_REC_HOST_CHAIN_MIN_LEN` (W10-GATE: CUDA and
+/// ROCm keep upstream release-3.1's constant; the variable is not read there).
+fn host_chain_min_len() -> usize {
+    static N: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+        host_chain_min_len_from(
+            METAL_BUILD,
+            std::env::var("RISC0_REC_HOST_CHAIN_MIN_LEN")
+                .ok()
+                .as_deref(),
+        )
+    });
+    *N
+}
+
+fn host_chain_min_len_from(metal: bool, knob: Option<&str>) -> usize {
+    knob.filter(|_| metal)
+        .and_then(|v| v.parse().ok())
+        .filter(|&n: &usize| n >= 2)
+        .unwrap_or(HOST_CHAIN_MIN_LEN)
+}
+
+/// A 256-bit ZK-noise seed ([with_noise_seed32]). B9-SEC: the seal check
+/// (`RISC0_METAL_REC_SEAL_CHECK`) returns the receipt it proved under such a seed, so the seed is
+/// as wide as a ChaCha key and comes from the OS ([os_noise_seed]); the zero knowledge of that
+/// receipt then rests on 256 bits of OS entropy, as the stock prover's (`rand::rng()`, an
+/// OS-seeded ChaCha) does, not on a 64-bit value.
+pub(crate) type NoiseSeed = [u8; 32];
+
+/// Domain of the per-stream key derivation ([seeded_noise_rng]).
+const NOISE_STREAM_DOMAIN: &[u8] = b"risc0-circuit-recursion/zk-noise/stream/v1";
+/// Domain of the test-only expansion of a `u64` seed ([noise_seed_from_u64]). Different from
+/// [NOISE_STREAM_DOMAIN], so a `u64`-derived seed is never a stream key.
+#[cfg(test)]
+const NOISE_TEST_U64_DOMAIN: &[u8] = b"risc0-circuit-recursion/zk-noise/test-u64-seed/v1";
+
+thread_local! {
+    /// Validation hook ([with_noise_seed32]): when set, the ZK noise of the witness and accum
+    /// tails comes from a `StdRng` keyed from it ([seeded_noise_rng]) instead of `rand::rng()`,
+    /// so two provers (CPU and Metal) given the same input produce bit-identical seals.
+    static NOISE_SEED: std::cell::Cell<Option<NoiseSeed>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with deterministic ZK noise on this thread (256-bit seed `seed`); restores the
+/// previous state. Only for seal-equality validation (the Metal seal check with an
+/// [os_noise_seed], and tests). The noise is a deterministic function of `seed`: a receipt proved
+/// here is zero knowledge only if `seed` is secret and uniformly random.
+#[allow(dead_code)] // used by the Metal seal check and tests
+pub(crate) fn with_noise_seed32<R>(seed: NoiseSeed, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<NoiseSeed>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            NOISE_SEED.with(|s| s.set(self.0));
+        }
+    }
+    let _restore = Restore(NOISE_SEED.with(|s| s.replace(Some(seed))));
+    f()
+}
+
+/// Tests: [with_noise_seed32] with a short seed, expanded by [noise_seed_from_u64]. Test-only on
+/// purpose (B9-SEC): no proving path can key the noise from 64 bits.
+#[cfg(test)]
+#[allow(dead_code)] // used by the Metal tests
+pub(crate) fn with_noise_seed<R>(seed: u64, f: impl FnOnce() -> R) -> R {
+    with_noise_seed32(noise_seed_from_u64(seed), f)
+}
+
+/// Tests: the 256-bit seed of a `u64` test seed, `SHA-256(NOISE_TEST_U64_DOMAIN || seed_le)`.
+#[cfg(test)]
+pub(crate) fn noise_seed_from_u64(seed: u64) -> NoiseSeed {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    h.update(NOISE_TEST_U64_DOMAIN);
+    h.update(seed.to_le_bytes());
+    h.finalize().into()
+}
+
+/// A fresh 256-bit noise seed from the OS (`getrandom` via `rand::rngs::OsRng`).
+#[allow(dead_code)] // used by the Metal seal check
+pub(crate) fn os_noise_seed() -> Result<NoiseSeed> {
+    use rand::TryRngCore as _;
+    let mut seed = NoiseSeed::default();
+    rand::rngs::OsRng
+        .try_fill_bytes(&mut seed)
+        .map_err(|e| anyhow::anyhow!("ZK noise seed from the OS: {e}"))?;
+    Ok(seed)
+}
+
+/// The seed set by [with_noise_seed32] on this thread, if any.
+fn noise_seed() -> Option<NoiseSeed> {
+    NOISE_SEED.with(|s| s.get())
+}
+
+/// The ChaCha key of noise stream `stream` (1 = data, 2 = accum) under `seed`:
+/// `SHA-256(NOISE_STREAM_DOMAIN || seed || stream_le)`. Every one of the 256 seed bits and the
+/// stream index go into the key; distinct streams get unrelated keys.
+pub(crate) fn noise_stream_key(seed: &NoiseSeed, stream: u64) -> [u8; 32] {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    h.update(NOISE_STREAM_DOMAIN);
+    h.update(seed);
+    h.update(stream.to_le_bytes());
+    h.finalize().into()
+}
+
+/// The seeded noise stream `stream` under [with_noise_seed32]: `StdRng` (ChaCha12) keyed with
+/// [noise_stream_key].
+pub(crate) fn seeded_noise_rng(seed: &NoiseSeed, stream: u64) -> rand::rngs::StdRng {
+    use rand::SeedableRng as _;
+    rand::rngs::StdRng::from_seed(noise_stream_key(seed, stream))
+}
+
+/// The ZK noise of one fill: `n` independent `BabyBearElem::random` draws, in order (3.1 security
+/// fix `f68f86020`: one fresh value per noise cell, never a repeated value). The RNG is the
+/// stock prover's `rand::rng()` (the drawing thread's CSPRNG), or under [with_noise_seed32]
+/// (`seed`) a `StdRng` for `stream`, so CPU and Metal provers given the same seed agree.
+pub(crate) fn draw_noise(seed: Option<NoiseSeed>, stream: u64, n: usize) -> Vec<BabyBearElem> {
+    fn draw(rng: &mut impl rand::RngCore, n: usize) -> Vec<BabyBearElem> {
+        (0..n).map(|_| BabyBearElem::random(rng)).collect()
+    }
+    match seed {
+        Some(seed) => draw(&mut seeded_noise_rng(&seed, stream), n),
+        None => draw(&mut rand::rng(), n),
+    }
+}
+
+/// `RISC0_RECURSION_NOISE_OVERLAP` (read once): `0` draws the ZK noise on the proving thread
+/// where it is used (as the stock prover does), any other value on a helper thread while the
+/// witness is generated (P31-09). Either way every cell gets its own independent value; only
+/// where the ~3.4 ms of draws run changes. Unset: on in Metal builds, off elsewhere (W10-GATE:
+/// upstream release-3.1's order on CPU, CUDA, ROCm and Intel).
+static NOISE_OVERLAP: LazyLock<bool> = LazyLock::new(|| {
+    noise_overlap_from(
+        std::env::var("RISC0_RECURSION_NOISE_OVERLAP")
+            .ok()
+            .as_deref(),
+    )
+});
+
+fn noise_overlap_from(knob: Option<&str>) -> bool {
+    match knob {
+        None => METAL_BUILD,
+        Some(v) => v != "0",
+    }
+}
+
+thread_local! {
+    /// Test override of [NOISE_OVERLAP] on this thread.
+    static NOISE_OVERLAP_OVERRIDE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Whether the noise is drawn ahead on a helper thread ([NOISE_OVERLAP], or a test override).
+pub(crate) fn noise_overlap() -> bool {
+    NOISE_OVERLAP_OVERRIDE
+        .with(|c| c.get())
+        .unwrap_or(*NOISE_OVERLAP)
+}
+
+/// Run `f` with the noise overlap forced on or off on this thread (tests).
+#[allow(dead_code)]
+pub(crate) fn with_noise_overlap<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<bool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            NOISE_OVERLAP_OVERRIDE.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(NOISE_OVERLAP_OVERRIDE.with(|c| c.replace(Some(on))));
+    f()
+}
+
+/// Noise for the data and accum tails of one proof, drawn ahead on a helper thread (P31-09).
+struct EarlyNoise(std::thread::JoinHandle<(Vec<BabyBearElem>, Vec<BabyBearElem>)>);
+
+impl EarlyNoise {
+    /// Start drawing `ZK_CYCLES * data_size` (stream 1) and `ZK_CYCLES * accum_size` (stream 2)
+    /// values with this thread's noise seed. `None` when the overlap is off or no thread starts.
+    fn start() -> Option<Self> {
+        use risc0_zkp::ZK_CYCLES;
+        if !noise_overlap() {
+            return None;
+        }
+        let seed = noise_seed();
+        std::thread::Builder::new()
+            .name("rec-zk-noise".into())
+            .spawn(move || {
+                (
+                    draw_noise(seed, 1, ZK_CYCLES * CIRCUIT.data_size()),
+                    draw_noise(seed, 2, ZK_CYCLES * CIRCUIT.accum_size()),
+                )
+            })
+            .ok()
+            .map(Self)
+    }
+
+    fn join(self) -> Option<(Vec<BabyBearElem>, Vec<BabyBearElem>)> {
+        self.0.join().ok()
+    }
+}
+
+/// Noise draws that ran on the [EarlyNoise] helper thread (tests).
+pub(crate) static EARLY_NOISE_USED: AtomicUsize = AtomicUsize::new(0);
 
 /// When set, every witness generated with host chains is regenerated without them and compared
 /// (a test hook; see [crate::prove::set_host_chains_check]).
@@ -205,7 +437,7 @@ pub(crate) fn try_host_chains_range(
     complete: bool,
 ) -> Result<(Option<HostChains>, usize)> {
     use risc0_circuit_recursion_sys::risc0_circuit_recursion_cpu_chains;
-    let min_len = HOST_CHAIN_MIN_LEN;
+    let min_len = host_chain_min_len();
     let n = cycles.len();
     let mut chains: Vec<u32> = Vec::new();
     let mut heads: Vec<u32> = Vec::new();
@@ -267,7 +499,6 @@ pub(crate) fn try_host_chains_range(
 }
 
 /// Concatenate the chains of two disjoint passes.
-#[cfg_attr(not(any(feature = "cuda", feature = "rocm")), allow(dead_code))]
 pub(crate) fn merge_host_chains(
     a: Option<HostChains>,
     b: Option<HostChains>,
@@ -292,6 +523,8 @@ pub(crate) struct WitnessGenerator<H: Hal> {
     pub ctrl: H::Buffer<H::Elem>,
     pub data: H::Buffer<H::Elem>,
     pub accum: H::Buffer<H::Elem>,
+    /// The accum tail noise when it was drawn ahead ([EarlyNoise]); taken by `accum`.
+    accum_noise: Mutex<Option<Vec<BabyBearElem>>>,
 }
 
 impl<H> WitnessGenerator<H>
@@ -307,6 +540,9 @@ where
     ) -> Result<Self> {
         scope!("witgen");
 
+        // The noise does not depend on the witness: draw it while the witness is generated.
+        let early_noise = EarlyNoise::start();
+
         let total_cycles = 1 << zkr.po2;
 
         let global = vec![BabyBearElem::INVALID; CircuitImpl::OUTPUT_SIZE];
@@ -321,8 +557,9 @@ where
         };
 
         let work_cycles = zkr.code_rows() as u32;
-        // The HAL's row passes (HIP): rows >= work_cycles start as zero, the noise is a fill and
-        // the zeroize reads only rows < work_cycles (see `CircuitWitnessGenerator::init_rows`).
+        // The HAL's row passes (HIP, Metal opt-in): rows >= work_cycles start as zero and the
+        // zeroize reads only rows < work_cycles (see `CircuitWitnessGenerator::init_rows`). The
+        // noise tail is the same independent-value copy as on the generic path (no tail fill).
         // Not with a host-generated witness, whose upload writes the whole buffer.
         let row_passes =
             circuit_hal.has_row_passes() && preflight.host_witness.lock().unwrap().is_none();
@@ -343,11 +580,11 @@ where
             BabyBearElem::INVALID,
         );
 
-        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        #[cfg(any(feature = "cuda", feature = "rocm", feature = "metal"))]
         let pinned_guard = preflight.pinned.lock().unwrap();
-        #[cfg(any(feature = "cuda", feature = "rocm"))]
+        #[cfg(any(feature = "cuda", feature = "rocm", feature = "metal"))]
         let pinned = pinned_guard.as_ref();
-        #[cfg(not(any(feature = "cuda", feature = "rocm")))]
+        #[cfg(not(any(feature = "cuda", feature = "rocm", feature = "metal")))]
         let pinned: Option<&()> = None;
         let raw_trace = RawPreflightTrace {
             wom: pinned_ptr(pinned, 0).unwrap_or(preflight.trace.wom.as_ptr()),
@@ -402,7 +639,7 @@ where
             // Long chains from `prepare`, or computed here (a few ms of host time that saves
             // ~20 ms of single-thread GPU time).
             let mut chains = preflight.host_chains.lock().unwrap().take();
-            if chains.is_none() && cfg!(any(feature = "cuda", feature = "rocm")) {
+            if chains.is_none() && super::host_chains_backend() {
                 chains = host_chains(zkr, preflight);
             } else if let Some(hc) = chains.as_mut() {
                 // Upload the chain rows from the page-locked copy, if there is one.
@@ -511,15 +748,24 @@ where
         }
 
         // Add random noise to end of the data columns
+        let mut accum_noise = None;
         scope!("noise", {
             use risc0_zkp::ZK_CYCLES;
-            let mut rng = rand::rng();
-            let noise: Vec<BabyBearElem> = (0..ZK_CYCLES * CIRCUIT.data_size())
-                .map(|_| BabyBearElem::random(&mut rng))
-                .collect();
+            // 3.1 security fix (f68f86020): an independent random value per noise cell, in every
+            // mode (the generic passes and the HAL row passes alike; nothing fills the tail with
+            // one repeated value). `draw_noise` keeps the seal-check hook ([with_noise_seed32]).
+            let data_noise = match early_noise.and_then(EarlyNoise::join) {
+                Some((data_noise, a)) => {
+                    EARLY_NOISE_USED.fetch_add(1, Ordering::Relaxed);
+                    accum_noise = Some(a);
+                    data_noise
+                }
+                None => draw_noise(noise_seed(), 1, ZK_CYCLES * CIRCUIT.data_size()),
+            };
+            assert_eq!(data_noise.len(), ZK_CYCLES * CIRCUIT.data_size());
             hal.eltwise_copy_elem_slice(
                 &data,
-                &noise,
+                &data_noise,
                 CIRCUIT.data_size(),      // from_rows
                 ZK_CYCLES,                // from_cols
                 0,                        // from_offset
@@ -546,6 +792,7 @@ where
             ctrl,
             data,
             accum,
+            accum_noise: Mutex::new(accum_noise),
         })
     }
 
@@ -562,11 +809,15 @@ where
         // Add random noise to end of accum
         scope!("noise", {
             use risc0_zkp::ZK_CYCLES;
-            let mut rng = rand::rng();
             let total_cycles = self.total_cycles as usize;
-            let noise: Vec<BabyBearElem> = (0..ZK_CYCLES * CIRCUIT.accum_size())
-                .map(|_| BabyBearElem::random(&mut rng))
-                .collect();
+            // Independent values per cell (f68f86020); drawn ahead with the data noise, or here.
+            let noise = self
+                .accum_noise
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+                .unwrap_or_else(|| draw_noise(noise_seed(), 2, ZK_CYCLES * CIRCUIT.accum_size()));
+            assert_eq!(noise.len(), ZK_CYCLES * CIRCUIT.accum_size());
             hal.eltwise_copy_elem_slice(
                 &self.accum,
                 &noise,
@@ -654,4 +905,40 @@ pub(crate) fn host_witgen(
         )
     })?;
     Ok((data, global))
+}
+
+/// W10-GATE: the fork's non-Metal-code changes in this file are on by default only in Metal
+/// builds; elsewhere the defaults are upstream release-3.1's.
+#[cfg(test)]
+mod w10_gate_tests {
+    use super::*;
+
+    #[test]
+    fn noise_overlap_default_is_metal_only() {
+        let metal = cfg!(all(
+            feature = "metal",
+            any(target_os = "macos", target_os = "ios")
+        ));
+        assert_eq!(METAL_BUILD, metal);
+        assert_eq!(noise_overlap_from(None), metal);
+        assert!(!noise_overlap_from(Some("0")));
+        assert!(noise_overlap_from(Some("1")));
+        if std::env::var_os("RISC0_RECURSION_NOISE_OVERLAP").is_none() {
+            assert_eq!(*NOISE_OVERLAP, metal);
+        }
+    }
+
+    #[test]
+    fn host_chain_min_len_env_is_metal_only() {
+        assert_eq!(HOST_CHAIN_MIN_LEN, 16);
+        assert_eq!(host_chain_min_len_from(false, None), 16);
+        assert_eq!(host_chain_min_len_from(false, Some("24")), 16);
+        assert_eq!(host_chain_min_len_from(true, None), 16);
+        assert_eq!(host_chain_min_len_from(true, Some("24")), 24);
+        assert_eq!(host_chain_min_len_from(true, Some("1")), 16);
+        assert_eq!(host_chain_min_len_from(true, Some("x")), 16);
+        if !METAL_BUILD {
+            assert_eq!(host_chain_min_len(), 16);
+        }
+    }
 }

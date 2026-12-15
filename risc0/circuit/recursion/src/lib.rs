@@ -30,6 +30,7 @@
 extern crate alloc;
 
 pub mod control_id;
+pub mod control_id_keccak256;
 mod info;
 pub(crate) mod layout;
 mod poly_ext;
@@ -42,6 +43,12 @@ use risc0_zkp::{
     field::baby_bear::BabyBear,
     taps::TapSet,
 };
+
+/// Whether this build has a test hook on, in this crate (`fault-injection`: fixed ZK noise) or
+/// in risc0-zkp under it ([risc0_zkp::TEST_HOOKS]): features only tests enable, or the same cfg
+/// set another way. A release binary can assert that it is false
+/// (`.github/scripts/check-test-hooks-off.sh` checks the release builds' features).
+pub const TEST_HOOKS: bool = cfg!(feature = "fault-injection") || risc0_zkp::TEST_HOOKS;
 
 pub const REGISTER_GROUP_ACCUM: usize = 0;
 pub const REGISTER_GROUP_CODE: usize = 1;

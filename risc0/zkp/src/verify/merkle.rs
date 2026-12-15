@@ -28,6 +28,10 @@ use crate::{
 pub(crate) struct MerkleTreeVerifier<'a> {
     params: MerkleTreeParams,
 
+    // The tree's name in the verifier trace (`accum`, `code`, `data`, `check`, `friR`).
+    #[allow(dead_code)]
+    name: &'static str,
+
     // Conceptually, the merkle tree here is twice as long as the
     // "top" row (params.top_size), minus element #0.  The children of
     // the entry at virtual index i are stored at 2*i and 2*i+1.  The
@@ -87,6 +91,7 @@ impl<'a> MerkleTreeVerifier<'a> {
         row_size: usize,
         col_size: usize,
         queries: usize,
+        name: &'static str,
     ) -> Result<Self, VerificationError> {
         let params = MerkleTreeParams::new(row_size, col_size, queries);
 
@@ -103,6 +108,7 @@ impl<'a> MerkleTreeVerifier<'a> {
                 let (left, right) = (&top[top_idx], &top[top_idx + 1]);
                 if !hashfn.is_digest_valid(left) || !hashfn.is_digest_valid(right) {
                     tracing::debug!("top digests read from iop are invalid");
+                    trace_fail!("format".into());
                     return Err(VerificationError::ReceiptFormatError);
                 }
                 fill_rest[params.idx_to_rest(i)].write(hashfn.hash_pair(left, right));
@@ -125,7 +131,16 @@ impl<'a> MerkleTreeVerifier<'a> {
         };
 
         // Commit to root (index 1).
-        let verifier = MerkleTreeVerifier { params, top, rest };
+        let verifier = MerkleTreeVerifier {
+            params,
+            name,
+            top,
+            rest,
+        };
+        trace_value!(
+            alloc::format!("root.{name}"),
+            crate::verify::trace::digest(verifier.root())
+        );
         iop.commit(verifier.root());
         Ok(verifier)
     }
@@ -147,6 +162,7 @@ impl<'a> MerkleTreeVerifier<'a> {
         mut idx: usize,
     ) -> Result<&'a [F::Elem], VerificationError> {
         if idx >= self.params.row_size {
+            trace_fail!(self.trace_site());
             return Err(VerificationError::MerkleQueryOutOfRange {
                 idx,
                 rows: self.params.row_size,
@@ -169,6 +185,7 @@ impl<'a> MerkleTreeVerifier<'a> {
             };
             if !hashfn.is_digest_valid(other) {
                 tracing::debug!("merkle proof node read from iop is invalid");
+                trace_fail!("format".into());
                 return Err(VerificationError::ReceiptFormatError);
             }
             // Now ascend to the parent index, and compute the hash there.
@@ -189,7 +206,14 @@ impl<'a> MerkleTreeVerifier<'a> {
         if *present_hash == *cur {
             Ok(out)
         } else {
+            trace_fail!(self.trace_site());
             Err(VerificationError::InvalidProof)
         }
+    }
+
+    /// This tree's failing-check site at the current query, `merkle(tree,q)`.
+    #[cfg(feature = "trace")]
+    fn trace_site(&self) -> alloc::string::String {
+        alloc::format!("merkle({},{})", self.name, crate::verify::trace::query())
     }
 }

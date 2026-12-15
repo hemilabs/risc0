@@ -17,6 +17,7 @@ members = [
   "risc0/circuit/rv32im",
   "risc0/circuit/rv32im-sys",
   "risc0/core",
+  "risc0/evm-model",
   "risc0/groth16",
   "risc0/groth16-sys",
   "risc0/povw",
@@ -32,6 +33,8 @@ members = [
   "risc0/zkvm/receipts",
   "rzup",
   "tools/hotbench",
+  "tools/keccak-identity-bench",
+  "tools/pq-bits",
   "website/doc-test/main",
   "xtask",
 ]

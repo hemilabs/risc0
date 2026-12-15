@@ -26,15 +26,24 @@ use risc0_binfmt::{read_sha_halfs, tagged_struct, Digestible};
 use risc0_circuit_keccak::KECCAK_CONTROL_ROOT;
 use risc0_circuit_recursion::{
     control_id::{ALLOWED_CONTROL_ROOT, MIN_LIFT_PO2, POSEIDON2_CONTROL_IDS, SHA256_CONTROL_IDS},
+    control_id_keccak256::{
+        KECCAK_IDENTITY_CONTROL_ID, KECCAK_IDENTITY_CONTROL_ROOT, KECCAK_IDENTITY_PO2,
+    },
     CircuitImpl, CIRCUIT,
 };
-use risc0_core::field::baby_bear::BabyBearElem;
+use risc0_core::field::baby_bear::{BabyBear, BabyBearElem};
 use risc0_zkp::{
-    adapter::{CircuitInfo, ProtocolInfo, PROOF_SYSTEM_INFO},
+    adapter::{CircuitInfo, ProtocolInfo, K1_PROOF_SYSTEM_INFO, PROOF_SYSTEM_INFO},
     core::{
         digest::Digest,
-        hash::{hash_suite_from_name, sha::Sha256},
+        hash::{
+            hash_suite_from_name,
+            keccak::{KeccakHashSuite, KECCAK_SUITE_NAME},
+            sha::Sha256,
+            HashFn,
+        },
     },
+    params::StarkParams,
     verify::VerificationError,
 };
 use serde::{Deserialize, Serialize};
@@ -42,7 +51,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     claim::Unknown,
     receipt::{
-        merkle::{MerkleGroup, MerkleProof},
+        merkle::{MerkleGroup, MerkleProof, ALLOWED_CODE_MERKLE_DEPTH},
         VerifierContext,
     },
     sha, MaybePruned,
@@ -107,12 +116,13 @@ impl<Claim> SuccinctReceipt<Claim> {
     where
         Claim: risc0_binfmt::Digestible + core::fmt::Debug,
     {
-        let params = ctx
-            .succinct_verifier_parameters
-            .as_ref()
-            .ok_or(VerificationError::VerifierParametersMissing)?;
+        let params = ctx.succinct_verifier_parameters.as_ref().ok_or_else(|| {
+            trace_fail("params");
+            VerificationError::VerifierParametersMissing
+        })?;
 
         if params.digest::<sha::Impl>() != self.verifier_parameters {
+            trace_fail("params");
             return Err(VerificationError::VerifierParametersMismatch {
                 expected: params.digest::<sha::Impl>(),
                 received: self.verifier_parameters,
@@ -120,31 +130,63 @@ impl<Claim> SuccinctReceipt<Claim> {
         }
 
         // Check that the proof system and circuit info strings match what is implemented by this
-        // function. Info strings are used a version identifiers, and this verify implementation
-        // supports exactly one proof systema and circuit version at a time.
-        if params.proof_system_info != PROOF_SYSTEM_INFO {
-            return Err(VerificationError::ProofSystemInfoMismatch {
-                expected: PROOF_SYSTEM_INFO,
+        // function. Info strings are used a version identifiers. This verify implementation
+        // supports two proof systems: the default one, and k1 for the Keccak identity stage.
+        // Every STARK parameter comes from the context's info string, never from the receipt
+        // (whose verifier parameters digest must equal the context's, above).
+        let stark_params = StarkParams::for_info(&params.proof_system_info).ok_or_else(|| {
+            trace_fail("params");
+            VerificationError::ProofSystemInfoMismatch {
+                expected: if self.hashfn == KECCAK_SUITE_NAME {
+                    K1_PROOF_SYSTEM_INFO
+                } else {
+                    PROOF_SYSTEM_INFO
+                },
                 received: params.proof_system_info,
-            });
+            }
+        })?;
+        // Each generation pairs with one kind of hash suite: k1 receipts use "keccak-256" and no
+        // other receipt does.
+        if let Err(e) = stark_params.check(&self.hashfn) {
+            tracing::debug!(
+                "receipt hash function {} under {}: {e}",
+                self.hashfn,
+                params.proof_system_info
+            );
+            trace_fail("suite");
+            return Err(VerificationError::InvalidHashSuite);
         }
         if params.circuit_info != CircuitImpl::CIRCUIT_INFO {
+            trace_fail("params");
             return Err(VerificationError::CircuitInfoMismatch {
                 expected: CircuitImpl::CIRCUIT_INFO,
                 received: params.circuit_info,
             });
         }
 
-        let suite = ctx
-            .suites
-            .get(&self.hashfn)
-            .ok_or(VerificationError::InvalidHashSuite)?;
+        let suite = ctx.suites.get(&self.hashfn).ok_or_else(|| {
+            trace_fail("suite");
+            VerificationError::InvalidHashSuite
+        })?;
 
-        let check_code = |_, &control_id: &Digest| -> Result<(), VerificationError> {
+        let keccak_identity = *stark_params == StarkParams::K1;
+        let check_code = |po2: u32, &control_id: &Digest| -> Result<(), VerificationError> {
             // Ensure that the control_id decoded from the seal matches the one in the
             // SuccinctReceipt metadata.
             if control_id != self.control_id {
                 return Err(VerificationError::ControlVerificationError { control_id });
+            }
+
+            // The k1 protocol proves one program at one po2, as the on-chain verifier pins
+            // both.
+            if keccak_identity {
+                return check_keccak_identity_code(
+                    po2,
+                    &control_id,
+                    &self.control_inclusion_proof,
+                    &params.control_root,
+                    suite.hashfn.as_ref(),
+                );
             }
 
             self.control_inclusion_proof
@@ -163,43 +205,21 @@ impl<Claim> SuccinctReceipt<Claim> {
 
         // Verify the receipt itself is correct, and therefore the encoded globals are
         // reliable.
-        risc0_zkp::verify::verify(&CIRCUIT, suite, &self.seal, check_code)?;
+        risc0_zkp::verify::verify_with_params(
+            stark_params,
+            &CIRCUIT,
+            suite,
+            &self.seal,
+            check_code,
+        )?;
 
-        // Extract the globals from the seal
-        let output_elems: &[BabyBearElem] =
-            bytemuck::checked::cast_slice(&self.seal[..CircuitImpl::OUTPUT_SIZE]);
-        let mut seal_claim = VecDeque::new();
-        for elem in output_elems {
-            seal_claim.push_back(elem.as_u32())
-        }
-
-        // Read the Poseidon2 control root digest from the first 16 words of the output.
-        // NOTE: Implemented recursion programs have two output slots, each of size 16 elems.
-        // A SHA2 digest is encoded as 16 half words. Poseidon digests are encoded in 8 elems,
-        // but are interspersed with padding to fill out the whole 16 elems.
-        let control_root: Digest = seal_claim
-            .drain(0..16)
-            .enumerate()
-            .filter_map(|(i, word)| (i & 1 == 0).then_some(word))
-            .collect::<Vec<_>>()
-            .try_into()
-            .map_err(|_| VerificationError::ReceiptFormatError)?;
-
-        if control_root != params.inner_control_root.unwrap_or(params.control_root) {
-            tracing::debug!(
-                "succinct receipt does not match the expected control root: decoded: {:#?}, expected: {:?}",
-                control_root,
-                params.inner_control_root.unwrap_or(params.control_root),
-            );
-            return Err(VerificationError::ControlVerificationError {
-                control_id: control_root,
-            });
-        }
-
-        // Verify the output hash matches that data
-        let output_hash =
-            read_sha_halfs(&mut seal_claim).map_err(|_| VerificationError::ReceiptFormatError)?;
+        // The statement the seal proves: its inner control root and its claim digest.
+        let output_hash = seal_statement(
+            &self.seal,
+            &params.inner_control_root.unwrap_or(params.control_root),
+        )?;
         if output_hash != self.claim.digest::<sha::Impl>() {
+            trace_fail("statement(claim)");
             tracing::debug!(
                 "succinct receipt claim does not match the output digest: claim: {:#?}, digest expected: {output_hash:?}",
                 self.claim,
@@ -224,9 +244,8 @@ impl<Claim> SuccinctReceipt<Claim> {
     pub(crate) fn control_root(&self) -> anyhow::Result<Digest> {
         let hash_suite = hash_suite_from_name(&self.hashfn)
             .ok_or_else(|| anyhow::anyhow!("unsupported hash function: {}", self.hashfn))?;
-        Ok(self
-            .control_inclusion_proof
-            .root(&self.control_id, hash_suite.hashfn.as_ref()))
+        self.control_inclusion_proof
+            .checked_root(&self.control_id, hash_suite.hashfn.as_ref())
     }
 
     #[cfg(feature = "prove")]
@@ -261,6 +280,167 @@ impl<Claim> SuccinctReceipt<Claim> {
             control_inclusion_proof: self.control_inclusion_proof,
         }
     }
+}
+
+/// The statement a verified recursion seal proves, from its output (the first
+/// [CircuitImpl::OUTPUT_SIZE] words): the inner control root in `out[0, 2, .., 14]`, which must be
+/// `expected_root` (else [VerificationError::ControlVerificationError], trace site
+/// `statement(root)`), and the claim digest as 16 half-words in `out[16..32]` (a word above 16
+/// bits is a [VerificationError::ReceiptFormatError], `statement(half)`), which it returns. The
+/// odd words of `out[0..16]` are a Poseidon2 digest's padding: identity.zkr constrains each to
+/// zero (the stage's proof covers them), and no verifier reads them (this one skips them; the
+/// on-chain verifier and risc0-evm-model only require each below P). Call it only on a seal that
+/// verified.
+fn seal_statement(seal: &[u32], expected_root: &Digest) -> Result<Digest, VerificationError> {
+    // Extract the globals from the seal
+    let output_elems: &[BabyBearElem] =
+        bytemuck::checked::cast_slice(&seal[..CircuitImpl::OUTPUT_SIZE]);
+    let mut seal_claim = VecDeque::new();
+    for elem in output_elems {
+        seal_claim.push_back(elem.as_u32())
+    }
+
+    // Read the Poseidon2 control root digest from the first 16 words of the output.
+    // NOTE: Implemented recursion programs have two output slots, each of size 16 elems.
+    // A SHA2 digest is encoded as 16 half words. Poseidon digests are encoded in 8 elems,
+    // but are interspersed with padding to fill out the whole 16 elems.
+    let control_root: Digest = seal_claim
+        .drain(0..16)
+        .enumerate()
+        .filter_map(|(i, word)| (i & 1 == 0).then_some(word))
+        .collect::<Vec<_>>()
+        .try_into()
+        .map_err(|_| VerificationError::ReceiptFormatError)?;
+
+    if control_root != *expected_root {
+        trace_fail("statement(root)");
+        tracing::debug!(
+            "succinct receipt does not match the expected control root: decoded: {:#?}, expected: {:?}",
+            control_root,
+            expected_root,
+        );
+        return Err(VerificationError::ControlVerificationError {
+            control_id: control_root,
+        });
+    }
+
+    // Verify the output hash matches that data
+    let output_hash = read_sha_halfs(&mut seal_claim).map_err(|_| {
+        trace_fail("statement(half)");
+        VerificationError::ReceiptFormatError
+    })?;
+    risc0_zkp::verify::trace_value_with("claim_digest", || hex::encode(output_hash.as_bytes()));
+    Ok(output_hash)
+}
+
+/// Verifies a Keccak identity stage seal on its own, with no receipt: the whole check
+/// [SuccinctReceipt::verify_integrity_with_context] makes under
+/// [VerifierContext::keccak_identity], and returns the claim digest the seal proves. This is the
+/// seal-level route for a consumer that holds only the seal (a watcher re-verifying an on-chain
+/// session, a relayer, `keccak_seal_bytes`' output).
+///
+/// It verifies `seal` (LE words, as [SuccinctReceipt::seal]) under [StarkParams::K1] with the
+/// `"keccak-256"` suite and the stage's code check ([check_keccak_identity_seal_code]: its
+/// control ID at po2 17, included in its control root), then reads the statement: the inner
+/// control root must be [ALLOWED_CONTROL_ROOT] (the default control root, whose programs the
+/// stage re-proves) and the claim digest is returned. A seal of another program, or of
+/// identity.zkr over another control tree, is an error. The caller compares the returned digest
+/// with the claim it expects (a `ReceiptClaim`'s digest).
+pub fn verify_keccak_identity_seal(seal: &[u32]) -> Result<Digest, VerificationError> {
+    let params = SuccinctReceiptVerifierParameters::keccak_identity();
+    let stark_params = StarkParams::for_info(&params.proof_system_info).ok_or_else(|| {
+        trace_fail("params");
+        VerificationError::ProofSystemInfoMismatch {
+            expected: K1_PROOF_SYSTEM_INFO,
+            received: params.proof_system_info,
+        }
+    })?;
+    risc0_zkp::verify::verify_with_params(
+        stark_params,
+        &CIRCUIT,
+        &KeccakHashSuite::new_suite(),
+        seal,
+        check_keccak_identity_seal_code,
+    )?;
+    seal_statement(
+        seal,
+        &params.inner_control_root.unwrap_or(params.control_root),
+    )
+}
+
+/// The code check of a Keccak identity stage seal ([StarkParams::K1]): the `check_code` that
+/// [SuccinctReceipt::verify_integrity_with_context] gives `risc0_zkp::verify::verify_with_params`
+/// under k1 (after it compares `code_root` with the receipt's control ID). The k1 protocol
+/// proves one program at one po2, as the on-chain verifier pins both: `code_root` must be the
+/// stage's control ID ([KECCAK_IDENTITY_CONTROL_ID]) at its po2 ([KECCAK_IDENTITY_PO2]),
+/// included as leaf 0 of the depth-8 control group (index 0, `ALLOWED_CODE_MERKLE_DEPTH`
+/// siblings) whose root `control_root` is the stage's ([KECCAK_IDENTITY_CONTROL_ROOT]), under
+/// `hashfn`. Every failure is a [VerificationError::ControlVerificationError].
+///
+/// It checks the program only, not the statement: to verify a seal on its own, use
+/// [verify_keccak_identity_seal].
+pub fn check_keccak_identity_code(
+    po2: u32,
+    code_root: &Digest,
+    control_inclusion_proof: &MerkleProof,
+    control_root: &Digest,
+    hashfn: &dyn HashFn<BabyBear>,
+) -> Result<(), VerificationError> {
+    let control_id = *code_root;
+    let proof = control_inclusion_proof;
+    if control_id != KECCAK_IDENTITY_CONTROL_ID
+        || po2 as usize != KECCAK_IDENTITY_PO2
+        || proof.index != 0
+        || proof.digests.len() != ALLOWED_CODE_MERKLE_DEPTH
+        || *control_root != KECCAK_IDENTITY_CONTROL_ROOT
+    {
+        tracing::debug!(
+            "k1 seal with control ID {control_id} at po2 {po2} (inclusion index {}, {} siblings, \
+             control root {control_root}); the Keccak identity stage is \
+             {KECCAK_IDENTITY_CONTROL_ID} at po2 {KECCAK_IDENTITY_PO2}, index 0, \
+             {ALLOWED_CODE_MERKLE_DEPTH} siblings, control root {KECCAK_IDENTITY_CONTROL_ROOT}",
+            proof.index,
+            proof.digests.len(),
+        );
+        return Err(VerificationError::ControlVerificationError { control_id });
+    }
+    proof
+        .verify(&control_id, control_root, hashfn)
+        .map_err(|_| {
+            tracing::debug!(
+            "failed to verify control inclusion proof for {control_id} against root {control_root}"
+        );
+            VerificationError::ControlVerificationError { control_id }
+        })
+}
+
+/// [check_keccak_identity_code] for a seal alone, with the stage's own inclusion proof and
+/// control root under the `"keccak-256"` hash: exactly the zkVM's code check of a Keccak identity
+/// stage receipt. It pins the program only: a seal that passes
+/// `risc0_zkp::verify::verify_with_params` with it can still state another inner control root,
+/// and so a claim no zkVM execution under [ALLOWED_CONTROL_ROOT] produced. To verify a seal on
+/// its own, use [verify_keccak_identity_seal], which runs this check and the statement's.
+pub fn check_keccak_identity_seal_code(
+    po2: u32,
+    code_root: &Digest,
+) -> Result<(), VerificationError> {
+    let hashfn = KeccakHashSuite::new_suite().hashfn;
+    let proof = MerkleGroup::new(alloc::vec![KECCAK_IDENTITY_CONTROL_ID])
+        .expect("one leaf")
+        .get_proof_by_index(0, hashfn.as_ref());
+    check_keccak_identity_code(
+        po2,
+        code_root,
+        &proof,
+        &KECCAK_IDENTITY_CONTROL_ROOT,
+        hashfn.as_ref(),
+    )
+}
+
+/// Names the failing check in the verifier's trace (`risc0_zkp::verify::trace`), whenever
+/// risc0-zkp's `trace` feature is on.
+fn trace_fail(site: &'static str) {
+    risc0_zkp::verify::trace_fail_site(site);
 }
 
 /// Constructs the set of allowed control IDs, given a maximum cycle count as a po2.
@@ -359,6 +539,18 @@ impl SuccinctReceiptVerifierParameters {
     #[stability::unstable]
     pub fn all_po2s() -> Self {
         Self::from_max_po2(risc0_zkp::MAX_CYCLES_PO2)
+    }
+
+    /// Construct verifier parameters that will accept the Keccak identity stage's receipts
+    /// (`recursion::identity_keccak`): `identity.zkr` proved with the `"keccak-256"` suite
+    /// under `RISC0_STARK:k1__`, re-proving a succinct receipt of the default control root.
+    pub fn keccak_identity() -> Self {
+        Self {
+            control_root: KECCAK_IDENTITY_CONTROL_ROOT,
+            inner_control_root: Some(ALLOWED_CONTROL_ROOT),
+            proof_system_info: K1_PROOF_SYSTEM_INFO,
+            circuit_info: CircuitImpl::CIRCUIT_INFO,
+        }
     }
 
     /// Construct verifier parameters that will accept lifted keccak receipts.

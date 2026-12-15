@@ -24,7 +24,8 @@ use risc0_sys::ffi_wrap;
 use risc0_zkp::{
     core::{
         hash::{
-            poseidon2::Poseidon2HashSuite, poseidon_254::Poseidon254HashSuite, sha::Sha256HashSuite,
+            keccak::KeccakHashSuite, poseidon2::Poseidon2HashSuite,
+            poseidon_254::Poseidon254HashSuite, sha::Sha256HashSuite,
         },
         log2_ceil,
     },
@@ -33,7 +34,8 @@ use risc0_zkp::{
         map_pow, RootsOfUnity as _,
     },
     hal::{cpu::CpuBuffer, AccumPreflight, CircuitHal},
-    INV_RATE,
+    params::StarkParams,
+    QUOTIENT_SPLIT,
 };
 
 use crate::{
@@ -66,8 +68,26 @@ impl CircuitWitnessGenerator<CpuHal> for CpuCircuitHal {
             data: data.as_ptr(),
             global: global.as_ptr(),
         };
+        // W10-GATE: upstream release-3.1 runs the witgen on the caller's trace; Metal builds,
+        // whose CPU fallback and seal checks re-run it, use a copy.
+        if !crate::prove::witgen::METAL_BUILD {
+            return ffi_wrap(|| unsafe {
+                risc0_circuit_recursion_cpu_witgen(mode, &buffers, preflight, total_cycles)
+            });
+        }
+        // The witgen advances `cycles[c].iopIdx` in place (kernels/cxx/extern.cpp), so run it on
+        // a copy: the caller's trace stays pristine and a second witgen over it (the host-chain
+        // and prewitgen checks) sees the same input. 8 bytes per cycle.
+        // SAFETY: the trace's cycles pointer covers `num_cycles` entries (RawPreflightTrace).
+        let mut cycles =
+            unsafe { std::slice::from_raw_parts(preflight.cycles, preflight.num_cycles as usize) }
+                .to_vec();
+        let trace = RawPreflightTrace {
+            cycles: cycles.as_mut_ptr(),
+            ..*preflight
+        };
         ffi_wrap(|| unsafe {
-            risc0_circuit_recursion_cpu_witgen(mode, &buffers, preflight, total_cycles)
+            risc0_circuit_recursion_cpu_witgen(mode, &buffers, &trace, total_cycles)
         })
     }
 }
@@ -111,8 +131,10 @@ impl CircuitHal<CpuHal> for CpuCircuitHal {
         po2: usize,
         steps: usize,
     ) {
-        const EXP_PO2: usize = log2_ceil(INV_RATE);
-        let domain = steps * INV_RATE;
+        // The quotient domain (4n rows), whatever the LDE rate: the prover hands a higher-rate
+        // LDE's rows on it (the C++ kernel bakes this factor as kInvRate).
+        const EXP_PO2: usize = log2_ceil(QUOTIENT_SPLIT);
+        let domain = steps * QUOTIENT_SPLIT;
 
         let ctrl = groups[REGISTER_GROUP_CTRL].as_slice();
         let data = groups[REGISTER_GROUP_DATA].as_slice();
@@ -164,14 +186,21 @@ impl CircuitHal<CpuHal> for CpuCircuitHal {
 
 #[allow(dead_code)]
 pub(crate) fn recursion_prover(hashfn: &str) -> Result<Box<dyn RecursionProver>> {
-    let suite = match hashfn {
-        "poseidon2" => Poseidon2HashSuite::new_suite(),
-        "poseidon_254" => Poseidon254HashSuite::new_suite(),
-        "sha-256" => Sha256HashSuite::new_suite(),
+    let (suite, params) = match hashfn {
+        "poseidon2" => (Poseidon2HashSuite::new_suite(), StarkParams::V1),
+        "poseidon_254" => (Poseidon254HashSuite::new_suite(), StarkParams::V1),
+        "sha-256" => (Sha256HashSuite::new_suite(), StarkParams::V1),
+        // The Keccak identity stage proves only here, on the CPU, under its own protocol
+        // (`RISC0_STARK:k1__`); the GPU provers reject the suite.
+        "keccak-256" => (KeccakHashSuite::new_suite(), StarkParams::K1),
         _ => bail!("Unsupported hashfn: {hashfn}"),
     };
 
     let hal = Arc::new(CpuHal::new(suite));
     let circuit_hal = Arc::new(CpuCircuitHal);
-    Ok(Box::new(RecursionProverImpl::new(hal, circuit_hal)))
+    Ok(Box::new(RecursionProverImpl::new_with_params(
+        hal,
+        circuit_hal,
+        params,
+    )))
 }

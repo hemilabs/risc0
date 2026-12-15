@@ -529,7 +529,10 @@ impl<F: Field> Hal for CpuHal<F> {
     ) {
         let count = output.size() / Self::ExtElem::EXT_SIZE;
         assert_eq!(output.size(), count * Self::ExtElem::EXT_SIZE);
-        assert_eq!(input.size(), output.size() * FRI_FOLD);
+        // The arity (FRI_FOLD in the default protocol; any power of two up to 16 here).
+        let arity = input.size() / output.size();
+        assert_eq!(input.size(), output.size() * arity);
+        assert!(arity.is_power_of_two() && (2..=FRI_FOLD).contains(&arity));
         let mut output = output.as_slice_mut();
         let input = input.as_slice();
 
@@ -537,11 +540,11 @@ impl<F: Field> Hal for CpuHal<F> {
         for idx in 0..count {
             let mut tot = Self::ExtElem::ZERO;
             let mut cur_mix = Self::ExtElem::ONE;
-            for i in 0..FRI_FOLD {
-                let rev_i = bit_rev_32(i as u32) >> (32 - log2_ceil(FRI_FOLD));
+            for i in 0..arity {
+                let rev_i = bit_rev_32(i as u32) >> (32 - log2_ceil(arity));
                 let rev_idx = rev_i as usize * count + idx;
                 let factor = Self::ExtElem::from_subelems(
-                    (0..Self::ExtElem::EXT_SIZE).map(|i| input[i * count * FRI_FOLD + rev_idx]),
+                    (0..Self::ExtElem::EXT_SIZE).map(|i| input[i * count * arity + rev_idx]),
                 );
                 tot += cur_mix * factor;
                 cur_mix *= *mix;

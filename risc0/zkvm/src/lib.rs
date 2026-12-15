@@ -54,7 +54,7 @@
 //! | client           | all except rv32im | std        | Enables the client API.                                                                                                                                      |
 //! | cuda             |                   | prove, std | Enables CUDA GPU acceleration for the prover. Requires CUDA toolkit to be installed.                                                                         |
 //! | disable-dev-mode | all except rv32im |            | Disables dev mode so that proving and verifying may not be faked. Used to prevent a misplaced `RISC0_DEV_MODE` from breaking security in production systems. |
-//! | metal            | macos             | prove, std | Deprecated - Metal GPU acceleration for the prover is now enabled by default on Apple Silicon.                                                               |
+//! | metal            | macos, ios        | prove, std | Enables Metal GPU acceleration for the prover (Apple GPUs). Requires the Metal toolchain (`xcrun metal`). Mutually exclusive with cuda, rocm and intel.     |
 //! | prove            | all except rv32im | std        | Enables the prover, incompatible within the zkvm guest.                                                                                                      |
 //! | std              | all               |            | Support for the Rust stdlib.                                                                                                                                 |
 //!
@@ -71,6 +71,17 @@
 //! [zkVM Tutorial]: https://dev.risczero.com/api/zkvm/tutorials/hello-world
 
 extern crate alloc;
+
+#[cfg(all(
+    feature = "metal",
+    any(feature = "cuda", feature = "rocm", feature = "intel")
+))]
+compile_error!(
+    "Feature 'metal' is mutually exclusive with 'cuda', 'rocm' and 'intel'. Enable only one GPU backend."
+);
+
+#[cfg(all(feature = "metal", not(any(target_os = "macos", target_os = "ios"))))]
+compile_error!("Feature 'metal' is only supported on macOS and iOS targets.");
 
 mod claim;
 pub mod guest;
@@ -113,6 +124,12 @@ pub use self::host::{
         },
     },
 };
+
+/// Metal builds: drop the provers (and their GPU buffer pools) this thread caches between
+/// proofs; see the function's docs.
+#[cfg(not(target_os = "zkvm"))]
+#[cfg(feature = "metal")]
+pub use self::host::server::prove::release_hal_buffers;
 
 #[cfg(not(target_os = "zkvm"))]
 #[cfg(feature = "bonsai")]
@@ -172,6 +189,7 @@ pub use self::{
         Unknown,
     },
     receipt::{
+        check_keccak_identity_code, check_keccak_identity_seal_code, verify_keccak_identity_seal,
         AssumptionReceipt, CompositeReceipt, CompositeReceiptVerifierParameters, FakeReceipt,
         GenericReceipt, Groth16Receipt, Groth16ReceiptVerifierParameters, InnerAssumptionReceipt,
         InnerReceipt, Journal, Receipt, ReceiptMetadata, SegmentReceipt,
@@ -181,6 +199,14 @@ pub use self::{
 };
 
 use semver::Version;
+
+/// Whether this build has a test hook on, in this crate (`trace`, `circuit_debug`) or in the
+/// verifier crates under it ([risc0_zkp::TEST_HOOKS], [risc0_circuit_recursion::TEST_HOOKS]):
+/// features only tests enable, or the same cfg set another way. A release binary can assert that
+/// it is false (`.github/scripts/check-test-hooks-off.sh` checks the release builds' features).
+pub const TEST_HOOKS: bool = cfg!(any(feature = "trace", feature = "circuit_debug"))
+    || risc0_zkp::TEST_HOOKS
+    || risc0_circuit_recursion::TEST_HOOKS;
 
 /// Reports the current version of this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
