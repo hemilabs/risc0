@@ -14,8 +14,9 @@
 
 //! Golden CPU seals: the recursion test program proved on the CPU HAL under a fixed ZK-noise
 //! seed, for each hash suite the default proof system (`RISC0_STARK:v1__`) proves with. The
-//! digests were recorded at the fork's 5ac79f1c9; a change to the default protocol, its
-//! parameters or the CPU prover's output changes them.
+//! digests were recorded on the 3.2 recursion circuit (release-3.2, where the GPU HALs give the
+//! same seals; the 3.1 circuit's were recorded at the fork's 5ac79f1c9); a change to the circuit,
+//! the default protocol, its parameters or the CPU prover's output changes them.
 
 use risc0_zkp::core::digest::Digest;
 use sha2::Digest as _;
@@ -58,7 +59,7 @@ fn golden_seal_poseidon2() {
         "poseidon2",
         18,
         55667,
-        "54c7596dc154fea4832e3950fe5188d0a48d38acc0570d995896373ffae8a0f2",
+        "96ee52706efba31d19f60429b110acf356d7627e4020a2e2c3bacbcf741e11e4",
     );
 }
 
@@ -68,7 +69,7 @@ fn golden_seal_poseidon_254() {
         "poseidon_254",
         18,
         55667,
-        "e274ecb852764342b9696e43a7db2ac26215008680ed163855f9d80c30d2f447",
+        "ff71ac58b2ec61cf7e77fa983754137ad3db4dc556db621b045a8496eb4bf00d",
     );
 }
 
@@ -78,7 +79,7 @@ fn golden_seal_sha256() {
         "sha-256",
         18,
         55667,
-        "f1124ce3c21f1cc802e411d1bf243e91fccef3a5caafdef27310d16cc60acda6",
+        "a9e931fa687106b8a972e5c7a6cf84f3d89c2e694ded87248cc0dc4eda4e4961",
     );
 }
 
@@ -88,7 +89,7 @@ fn golden_seal_poseidon2_po2_16() {
         "poseidon2",
         16,
         46979,
-        "6ceb0a8f173d871ccf4ea9feada4912af2ae8196aa05a8f6e93fd181aa761625",
+        "a055fa1dae9def58a0ab6a0477d8aa4d733952b49e8f3893ab3a9298ee871130",
     );
 }
 
