@@ -21,9 +21,10 @@
 //! The fixture (`tests/data/identity_p254_seal.{bin,json}`) is the seal of
 //! `identity_p254(prove_nothing_succinct())` from risc0-zkvm's tests (multi_test `DoNothing`),
 //! with the claim digest and the default Groth16 verifier parameters it must verify against.
-//! Item P31-12 regenerated it with the 3.1 CPU prover (no GPU feature; control root e6feef13...,
-//! BN254 identity control id de81d091..., Poseidon254 x^7), for the v0.2.0 key; see
-//! docs/metal-port/notes/P31-12.md for how.
+//! It is regenerated with the CPU prover (no GPU feature) by risc0-zkvm's ignored
+//! `record_groth16_identity_p254_fixture`: for 3.2, control root 361e9e5b..., BN254 identity
+//! control id 1b90cf3d..., Poseidon254 x^7, for the v0.3.0 key (P31-12 did the same for 3.1; see
+//! docs/metal-port/notes/P31-12.md).
 //! Needs the rzup `risc0-groth16` component (`RISC0_GROTH16_DIR` or rzup's directory); skips
 //! without it. Under a `RISC0_METAL_MAX_WORKING_SET_BYTES` budget too small for the prover, the
 //! wrap must fail with the clean budget error (and the test passes, saying so).
