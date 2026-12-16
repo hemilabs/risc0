@@ -22,7 +22,7 @@ class Interp:
     def __init__(s,Fs,seed=1,mode='num',qt=()):
         s.F={F.name:F for F in Fs}; s.mode=mode; s.seed=seed
         rnd=random.Random(seed)
-        s.pm=[tuple(rnd.randrange(P) for _ in range(4)) for _ in range(484)]
+        s.pm=[tuple(rnd.randrange(P) for _ in range(4)) for _ in range(488)]
         for a,b in qt: s.pm.append(emul(s.pm[a],s.pm[b]))
         s.cache={}; s.vals={}   # vals[(fn,node)] -> value
     def loadv(s,buf,col,back):
@@ -136,7 +136,7 @@ class Interp:
             if mm: tab[int(mm.group(1))]=lift(val(mm.group(2))); continue
             raise Exception('hoist unparsed '+l)
         mq=re.search(r'constexpr uint32_t RK_QN = (\d+);',src)
-        base=484+(int(mq.group(1)) if mq else 0)
+        base=488+(int(mq.group(1)) if mq else 0)
         assert len(s.pm)==base
         for k in range(len(tab)): s.pm.append(tab[k])
     def go(s):

@@ -19,14 +19,14 @@ call) into rk_accblk(); v2_3 returns rk_fin(ACC), so poly_fp() = main block and
 tot = poly_fp() + rk_accblk() (the accumulator enters the tail only additively; the tail gets
 ACC := 0). The kernel runs the main block first, then the acc block.
 
-In the 3.1.0 circuit ACC (= x997) is a lazy mid-chain RkAcc, `RkAcc x997 = rk_link_k(x995, ..., 454u)`,
-that the LogUp block extends through poly_mix[455..463] before finalizing at
-`FpExt x1062 = rk_fin(rk_link_k(x1050, x1061, 463u))`, after which x1062 feeds the first LogUp closure
-as its base (rk_cl0(x1062, ...)). The split therefore finalizes ACC at the cut: poly_fp returns
-rk_fin(x997) (the reduced main-chain value); the acc block restarts the same link chain from a zero
-base (`const FpExt x997 = FpExt(0)` -> rk_acc gives the {lo=0,hi=0} RkAcc); and the kernel adds the
+ACC is the base of the tail's first link, found in the input (and asserted to be its only use in the
+tail). In the 3.2.0 circuit ACC (= x995) is a lazy mid-chain RkAcc, `RkAcc x995 = rk_link_k(x993, ...,
+458u)`, that the LogUp block extends from `rk_link_nf_k(x995, x1021, 459u)` on (in the 3.1.0 circuit,
+x997 at 454u, extended from 455u). The split therefore finalizes ACC at the cut: poly_fp returns
+rk_fin(ACC) (the reduced main-chain value); the acc block restarts the same link chain from a zero
+base (`const FpExt ACC = FpExt(0)` -> rk_acc gives the {lo=0,hi=0} RkAcc); and the kernel adds the
 two FpExts. This is bit-exact because (1) ACC is read in the tail ONLY as the base of the next link
-(verified: x997's single downstream use is `rk_link_nf_k(x997, x1023, 455u)`), (2) rk_fin is a linear
+(asserted below: ACC's single downstream use is the tail's first rk_link), (2) rk_fin is a linear
 Montgomery REDC and the lazy links only add into / fold the accumulator (fold subtracts a multiple of
 P*R, value-preserving mod P), so rk_fin(base + delta) == rk_fin(base) + rk_fin(delta) per FpExt lane,
 and (3) the acc block's lanes are bounded by the original's (it drops the base term), so the
@@ -45,16 +45,25 @@ src = open(sys.argv[1]).read()
 m = re.search(r'^__device__ EF_NOINLINE FpExt rv32im_v2_3\(([^)]*)\) \{\n', src, re.M)
 params = m.group(1); start = m.end(); end = src.index('\n}\n', start)
 body = src[start:end].split('\n')
-ACC = 'x997'
-# Split at the first accum-buffer (arg8) load. In the 3.1.0 circuit the running
-# accumulator at the split is a lazy mid-chain RkAcc (ACC = rk_link_k(...)) that the
-# LogUp block extends via rk_link(ACC, ...); poly_fp returns rk_fin(ACC) (the reduced
-# main-chain value) and the acc block restarts the chain from a zero base. rk_fin is a
-# linear (Montgomery REDC) map and ACC enters the tail only as the base of the next link,
-# so rk_fin(ACC) + accblk(ACC:=0) == the original value (see the module docstring).
+# Split at the first accum-buffer (arg8) load. The running accumulator at the split is a
+# lazy mid-chain RkAcc (ACC = rk_link_k(...)) that the LogUp block extends via
+# rk_link(ACC, ...); poly_fp returns rk_fin(ACC) (the reduced main-chain value) and the acc
+# block restarts the chain from a zero base. rk_fin is a linear (Montgomery REDC) map and
+# ACC enters the tail only as the base of the next link, so rk_fin(ACC) + accblk(ACC:=0) ==
+# the original value (see the module docstring).
 sp = [i for i, l in enumerate(body) if re.match(r'\s*auto x\d+ = EF_LD\(arg8, ', l)]
 assert sp, 'no accum (arg8) load found'; sp = sp[0]
-assert any(re.match(r'\s*(?:FpExt|RkAcc) %s = ' % ACC, l) for l in body[:sp]), 'ACC not defined before split'
+# ACC: the base of the tail's first link, which must be its only use in the tail.
+first_link = next((l for l in body[sp:] if re.search(r'\brk_link\w*\(', l)), None)
+assert first_link, 'no link in the tail'
+ma = re.search(r'\brk_link\w*\((x\d+), ', first_link)
+assert ma, 'the tail\'s first link has no variable base: ' + first_link
+ACC = ma.group(1)
+assert [l for l in body[sp:] if re.search(r'\b%s\b' % ACC, l)] == [first_link], \
+    'ACC must enter the tail only as the base of its first link'
+acc_def = [l for l in body[:sp] if re.match(r'\s*(?:FpExt|RkAcc) %s = ' % ACC, l)]
+assert len(acc_def) == 1, 'ACC not defined (once) before split'
+acc_link = re.search(r'rk_link\w*\(.*, (\d+)u\);', acc_def[0])
 dre = re.compile(r'\s*(?:auto|FpExt|Fp|RkAcc|RkW|RkW1|constexpr Fp|constexpr FpExt) (_?c?x\w+)\b')
 defs = {}
 for i, l in enumerate(body[:sp]):
@@ -130,4 +139,5 @@ assert old in src
 new = '  FpExt tot = rk::poly_fp((size_t)cycle, (size_t)domain, pm, args);\n  FpExt rk_a = %s;\n  tot = tot + rk_a;\n' % call
 src = src.replace(old, new)
 open(sys.argv[2], 'w').write(src)
-print('accfirst_cuda: %d tail lines, %d pulled-in defs, acc args %s' % (len(tail), len(pre), call_args), file=sys.stderr)
+print('accfirst_cuda: %d tail lines, %d pulled-in defs, accumulator %s (link %su), acc args %s'
+      % (len(tail), len(pre), ACC, acc_link.group(1) if acc_link else '?', call_args), file=sys.stderr)

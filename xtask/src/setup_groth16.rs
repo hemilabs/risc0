@@ -36,7 +36,7 @@ impl SetupGroth16 {
         let work_dir = self.dir.canonicalize().unwrap();
         sh.change_dir(sh.create_dir(&work_dir).unwrap());
 
-        let setup_dir = work_dir.join("v0.2.0-risc0-groth16");
+        let setup_dir = work_dir.join("v0.3.0-risc0-groth16");
         sh.create_dir(&setup_dir).unwrap();
 
         let setup_params = SetupParams::new(&setup_dir).unwrap();
@@ -44,7 +44,7 @@ impl SetupGroth16 {
         if !sh.path_exists(setup_params.srs_path.as_path()) {
             let mut zkey_gz_path = setup_params.srs_path.as_path().to_path_buf();
             zkey_gz_path.set_extension("zkey.gz");
-            let url = "https://artifacts.risczero.net/zkey/2026-10-20.1/stark_verify_final.zkey.gz";
+            let url = "https://artifacts.risczero.net/zkey/2026-12-01.1/stark_verify_final.zkey.gz";
             cmd!(sh, "curl -o {zkey_gz_path} {url}").run().unwrap();
             cmd!(sh, "gunzip {zkey_gz_path}").run().unwrap();
         }

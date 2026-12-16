@@ -899,12 +899,13 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// The rzup `risc0-groth16` component version whose proving key matches the 3.1 verifier's
-    /// key (the v0.2.0 ceremony); risc0-groth16's `prove::component` resolves the same one.
-    pub(crate) const COMPONENT_VERSION: &str = "0.2.0";
+    /// The rzup `risc0-groth16` component version whose proving key matches the 3.2 verifier's
+    /// key (the v0.3.0 setup, 2026-12-01.1); risc0-groth16's `prove::component` resolves the same
+    /// one.
+    pub(crate) const COMPONENT_VERSION: &str = "0.3.0";
 
     /// The rzup component directory, if its files are present: `RISC0_GROTH16_DIR`, else rzup's
-    /// layout `$RISC0_HOME` (else `~/.risc0`) `/extensions/v0.2.0-risc0-groth16`, as
+    /// layout `$RISC0_HOME` (else `~/.risc0`) `/extensions/v0.3.0-risc0-groth16`, as
     /// risc0-groth16's resolver falls back to (this crate does not depend on rzup). Never an
     /// older component. Tests that need it print why they skip.
     pub(crate) fn component_dir() -> Option<PathBuf> {

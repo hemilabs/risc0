@@ -62,9 +62,9 @@ pub struct Confirmed {
 
 /// See [Confirmed].
 pub const CONFIRMED: Confirmed = Confirmed {
-    risc0: "3.1.0",
-    circuits: "4.1.0",
-    root_sources_sha256: "20ffe9ac45a3976594986c480c455b16d5066cdd1699c2a64a154a05d620ad0c",
+    risc0: "3.2.0",
+    circuits: "4.2.0",
+    root_sources_sha256: "7037f238ba2d179f13020f0f4292707afa040cf4fb6898c4765ed12a3613369d",
     verifier_sources_sha256: "0f2662dae9c588722d2136aaeda55b0432e9358cab6377bb20b3f412244aec22",
     assumption_roots: &["ALLOWED_CONTROL_ROOT", "KECCAK_CONTROL_ROOT"],
 };
@@ -140,11 +140,11 @@ pub const PINNED_CONSTANTS: &[(&str, &str)] = &[
     ),
     (
         "circuit recursion (poly_mix degree, batched polynomials, constraint degree)",
-        "1779, 179, 5",
+        "1761, 179, 5",
     ),
     (
         "circuit rv32im (poly_mix degree, batched polynomials, constraint degree)",
-        "8009, 331, 5",
+        "8018, 331, 5",
     ),
     (
         "circuit keccak (poly_mix degree, batched polynomials, constraint degree)",
@@ -156,7 +156,7 @@ pub const PINNED_CONSTANTS: &[(&str, &str)] = &[
     ),
     (
         "circuit rv32im (constraints reading the accumulator mix, degree in it, degree sum)",
-        "151, 31, 524",
+        "151, 31, 525",
     ),
     (
         "circuit keccak (constraints reading the accumulator mix, degree in it, degree sum)",
@@ -168,7 +168,7 @@ pub const PINNED_CONSTANTS: &[(&str, &str)] = &[
     ("MIN_LIFT_PO2", "14"),
     (
         "ALLOWED_CONTROL_ROOT",
-        "e6feef13db7aed4a731c7b0852de1f5c89b137726073f625d05333184d3a551d",
+        "361e9e5b78c94f38bce5bb51b4c8c0464ade2e6b1a57500bb857a33443d0d775",
     ),
     ("ALLOWED_CONTROL_IDS", "27"),
     (
@@ -202,9 +202,9 @@ pub const PINNED_FIGURES: &[(&str, &str)] = &[
     ("recursion po2 17 k1, query PoW not checked", "68.0 | 63.6 (66.9) | 53.6 | 33.2 | 33.7 (m=45)"),
     ("recursion po2 17 k1, site A PoW not checked", "99.9 | 95.5 (98.9) | 77.5 | 49.3 | 62.0 (m=3)"),
     ("recursion po2 17 k1, site B PoW not checked", "99.9 | 95.5 (98.9) | 77.6 | 41.4 | 57.0 (m=3)"),
-    ("recursion po2 17 k1 terms, Conj. 8.4", "plonk 78.14 | batch 87.35 | fold 87.58 | query 85.58 | deep 86.98 | ali 87.51"),
-    ("recursion po2 17 k1 terms, proven (m=16)", "plonk 97.33 | batch 49.43 | fold 52.99 | query 65.25 | deep 106.18 | ali 106.70"),
-    ("recursion po2 17 k1 terms, proven (best m)", "plonk 99.29 | batch 65.09 | fold 68.65 | query 62.22 | deep 108.14 | ali 108.66"),
+    ("recursion po2 17 k1 terms, Conj. 8.4", "plonk 78.14 | batch 87.35 | fold 87.58 | query 85.58 | deep 86.98 | ali 87.52"),
+    ("recursion po2 17 k1 terms, proven (m=16)", "plonk 97.33 | batch 49.43 | fold 52.99 | query 65.25 | deep 106.18 | ali 106.72"),
+    ("recursion po2 17 k1 terms, proven (best m)", "plonk 99.29 | batch 65.09 | fold 68.65 | query 62.22 | deep 108.14 | ali 108.68"),
     ("rv32im po2 22 v1 terms, Conj. 8.4", "plonk 67.03 | batch 76.57 | fold 85.54 | query 86.85 | deep 70.98 | ali 82.34"),
     ("rv32im po2 22 v1 terms, proven (m=16)", "plonk 90.23 | batch 37.54 | fold 49.99 | query 47.78 | deep 94.18 | ali 105.53"),
     ("rv32im po2 22 v1 terms, proven (best m)", "plonk 91.27 | batch 45.50 | fold 57.95 | query 45.02 | deep 95.22 | ali 106.57"),
@@ -940,7 +940,7 @@ mod tests {
         };
         assert!(revision_failures(&CONFIRMED, &current()).is_empty());
         let bumped = Revision {
-            versions: ("3.2.0".into(), CONFIRMED.circuits.into()),
+            versions: ("3.3.0".into(), CONFIRMED.circuits.into()),
             ..current()
         };
         assert!(revision_failures(&CONFIRMED, &bumped)[0].starts_with("risc0 revision changed"));

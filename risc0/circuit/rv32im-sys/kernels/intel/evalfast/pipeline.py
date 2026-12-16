@@ -47,7 +47,7 @@ def run(script, *args, capture=False):
 # skipped fusion silently costs time). Pin what they do on the current
 # generated circuit so a generator change fails here instead of regressing.
 EXPECT = [
-    'idx32: 21 functions, 3481 loads',
+    'idx32: 21 functions, 3486 loads',
     'lincomb: 255 trees fused',
     'lincombF: 347 Fp trees fused',
 ]
@@ -78,7 +78,7 @@ XMX = os.environ.get('RISC0_INTEL_EVAL_XMX', '1') not in ('0', 'false', 'off', '
 if XMX:
     run(os.path.join(HERE, 'lincombF.py'), w('lc.cpp'), w('lcf.cpp'), '2')
     run(os.path.join(HERE, 'xmxlink.py'), w('lcf.cpp'), out)
-    EXPECT.append('xmxlink: 166 chains (>= 4 terms) of 282, 782 blocks')
+    EXPECT.append('xmxlink: 164 chains (>= 4 terms) of 283, 774 blocks')
 else:
     run(os.path.join(HERE, 'lincombF.py'), w('lc.cpp'), out, '2')
 log = ''.join(LOG)

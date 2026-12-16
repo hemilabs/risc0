@@ -222,7 +222,7 @@ where
     if cycles > 1 << 21 {
         return;
     }
-    let zero_data = cfg!(feature = "cuda") || circuit_hal.takes_zeroed_data();
+    let zero_data = circuit_hal.takes_zeroed_data();
     let data_init = if zero_data { Val::ZERO } else { Val::INVALID };
     // W7-R2: what the rest of this segment (eval_check, the check commit, FRI) still allocates
     // after this point, so a budget-aware HAL keeps set-aside buffers out of its way.
@@ -341,11 +341,11 @@ where
         };
         let code = MetaBuffer::new("code", hal, cycles, REGCOUNT_CODE, false);
         let tw1 = std::time::Instant::now();
-        // On CUDA (and with circuit HALs that take it, e.g. HIP), zero-fill the data buffer
-        // instead of INVALID-filling it, so the zeroize pass over it after witgen can be skipped:
-        // the cells witgen doesn't write end up 0 either way (replay-verified: the witness after
-        // zeroize is unchanged). Not for the CPU HAL: its checked sets expect INVALID.
-        let zero_data = cfg!(feature = "cuda") || circuit_hal.takes_zeroed_data();
+        // With circuit HALs that take it (CUDA, Intel), zero-fill the data buffer instead of
+        // INVALID-filling it, so the zeroize pass over it after witgen can be skipped: the cells
+        // witgen doesn't write end up 0 either way (replay-verified: the witness after zeroize is
+        // unchanged). Not for the CPU HAL, in any build: its checked sets expect INVALID.
+        let zero_data = circuit_hal.takes_zeroed_data();
         let data = scope!("alloc(data)", {
             if zero_data {
                 MetaBuffer {

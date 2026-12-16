@@ -232,23 +232,25 @@ fn basic() {
     // ensure that we got a succinct receipt.
     let receipt = prove_nothing_succinct().receipt;
     let succinct = receipt.inner.succinct().unwrap();
-    // P31-14: bound to the release-3.1 recursion parameters (control root e6feef13...).
+    // Bound to the release-3.2 recursion parameters (control root 361e9e5b...).
     assert_eq!(
         succinct.verifier_parameters,
         SuccinctReceiptVerifierParameters::default().digest()
     );
     assert_eq!(
         succinct.verifier_parameters,
-        risc0_zkp::digest!("f57f355f816d73b9c94cf5c63baa6c70a45fff10cfe3f298a9c2508dc4a06ae8")
+        risc0_zkp::digest!("d6f799c1857ba2e9471f6eaae59ddea2e2763c2cc9489429ae4ef10b073dd5c2")
     );
 }
 
-/// P31-14 (docs/metal-port/notes/P31-14.md): the release-3.1 verifier constants this tree's
-/// receipts are bound to. Each equals the stock crates.io `risc0-zkvm 3.1.0` value
-/// (`tools/stock_verify31`: `stock-verify31 consts`); none is the 3.0 value (control root
-/// a54dc85a..., BN254 identity c07a6514..., Groth16 selector 73c457ba, rv32im seal v2).
+/// The release-3.2 verifier constants this tree's receipts are bound to (as P31-14,
+/// docs/metal-port/notes/P31-14.md, did for 3.1). Each equals upstream v3.2.0's own value (the
+/// stability tests of `receipt/{succinct,groth16,composite,segment}.rs`); none is the 3.1 value
+/// (control root e6feef13..., BN254 identity de81d091..., Groth16 selector e71e6620) or the 3.0
+/// one (control root a54dc85a..., BN254 identity c07a6514..., Groth16 selector 73c457ba, rv32im
+/// seal v2).
 #[test]
-fn p31_14_release_3_1_constants() {
+fn release_3_2_constants() {
     use risc0_circuit_recursion::control_id::BN254_IDENTITY_CONTROL_ID;
     use risc0_zkp::digest;
 
@@ -257,8 +259,8 @@ fn p31_14_release_3_1_constants() {
         SegmentReceiptVerifierParameters, ALLOWED_CONTROL_ROOT,
     };
 
-    let root = digest!("e6feef13db7aed4a731c7b0852de1f5c89b137726073f625d05333184d3a551d");
-    let identity = digest!("de81d091ba14062acb5023b3b36deee95624e3fd47475cb7ff64aed5f9eac20a");
+    let root = digest!("361e9e5b78c94f38bce5bb51b4c8c0464ade2e6b1a57500bb857a33443d0d775");
+    let identity = digest!("1b90cf3d85c89ffd1c5f66fa9749337ac1993615888ba7f92b0cb59a01369706");
     assert_eq!(ALLOWED_CONTROL_ROOT, root);
     assert_eq!(BN254_IDENTITY_CONTROL_ID, identity);
 
@@ -267,17 +269,17 @@ fn p31_14_release_3_1_constants() {
     assert_eq!(g16.bn254_control_id, identity);
     assert_eq!(
         g16.digest(),
-        digest!("e71e6620a834f4d8dc1998476b865a9a6437a14474f9442cf8664f9ec22a5eee")
+        digest!("2f34b762b3b9a25873f167d89564d1ca82713587e94cb63d6b6da047a903e605")
     );
     // The selector a Groth16 seal is routed by is the first 4 bytes of that digest.
-    assert_eq!(&g16.digest().as_bytes()[..4], &[0xe7, 0x1e, 0x66, 0x20]);
+    assert_eq!(&g16.digest().as_bytes()[..4], &[0x2f, 0x34, 0xb7, 0x62]);
 
     let succinct = SuccinctReceiptVerifierParameters::default();
     assert_eq!(succinct.control_root, root);
     assert_eq!(succinct.inner_control_root, None);
     assert_eq!(
         succinct.digest(),
-        digest!("f57f355f816d73b9c94cf5c63baa6c70a45fff10cfe3f298a9c2508dc4a06ae8")
+        digest!("d6f799c1857ba2e9471f6eaae59ddea2e2763c2cc9489429ae4ef10b073dd5c2")
     );
 
     let segment = SegmentReceiptVerifierParameters::default();
@@ -290,18 +292,25 @@ fn p31_14_release_3_1_constants() {
     assert_eq!(risc0_circuit_rv32im::RV32IM_SEAL_VERSION, 3);
     assert_eq!(
         CompositeReceiptVerifierParameters::default().digest(),
-        digest!("845fdbd075885618df947dbd97d955440b1eb3b06cdd7146f1b87deed50a2023")
+        digest!("685145e3adb610c8b7d542aba98886ad9af18ef36e6b240fbe4420f206af9ecc")
     );
 
-    // The 3.0 values must be gone.
+    // The 3.0 and 3.1 values must be gone.
     for old in [
         digest!("a54dc85ac99f851c92d7c96d7318af41dbe7c0194edfcc37eb4d422a998c1f56"),
         digest!("c07a65145c3cb48b6101962ea607a4dd93c753bb26975cb47feb00d3666e4404"),
+        digest!("e6feef13db7aed4a731c7b0852de1f5c89b137726073f625d05333184d3a551d"),
+        digest!("de81d091ba14062acb5023b3b36deee95624e3fd47475cb7ff64aed5f9eac20a"),
     ] {
         assert_ne!(ALLOWED_CONTROL_ROOT, old);
         assert_ne!(BN254_IDENTITY_CONTROL_ID, old);
     }
     assert_ne!(&g16.digest().as_bytes()[..4], &[0x73, 0xc4, 0x57, 0xba]);
+    assert_ne!(&g16.digest().as_bytes()[..4], &[0xe7, 0x1e, 0x66, 0x20]);
+    assert_ne!(
+        succinct.digest(),
+        digest!("f57f355f816d73b9c94cf5c63baa6c70a45fff10cfe3f298a9c2508dc4a06ae8")
+    );
 }
 
 #[test_log::test]
@@ -782,7 +791,7 @@ fn compress(#[case] from: ReceiptKind, #[case] into: ReceiptKind) {
             InnerReceipt::Fake { .. } => panic!("unexpected fake receipt"),
         },
     };
-    // P31-14: the release-3.1 labels on what the prover made.
+    // The release-3.2 labels on what the prover made.
     match &receipt.inner {
         InnerReceipt::Composite(c) => {
             for s in &c.segments {
@@ -795,7 +804,7 @@ fn compress(#[case] from: ReceiptKind, #[case] into: ReceiptKind) {
         ),
         InnerReceipt::Groth16(g) => assert_eq!(
             g.verifier_parameters,
-            risc0_zkp::digest!("e71e6620a834f4d8dc1998476b865a9a6437a14474f9442cf8664f9ec22a5eee")
+            risc0_zkp::digest!("2f34b762b3b9a25873f167d89564d1ca82713587e94cb63d6b6da047a903e605")
         ),
         InnerReceipt::Fake(_) => unreachable!(),
     }

@@ -63,6 +63,12 @@ impl<CH: CudaHash> CircuitWitnessGenerator<CudaHal<CH>> for CudaCircuitHal<CH> {
         true
     }
 
+    /// The CUDA witgen's stores are not checked against the cells' initial value, so the data
+    /// buffer starts zeroed: no INVALID fill, and no zeroize pass after witgen.
+    fn takes_zeroed_data(&self) -> bool {
+        true
+    }
+
     fn generate_witness(
         &self,
         mode: StepMode,
@@ -242,7 +248,7 @@ impl<CH: CudaHash> CircuitHal<CudaHal<CH>> for CudaCircuitHal<CH> {
         tracing::debug!("steps: {steps}, domain: {domain}, po2: {po2}, rou: {rou:?}");
         // eval_check_ef.cu is generated for this many powers (EF_NPC); a circuit
         // change must regenerate it (kernels/cuda/evalfast/regen.py).
-        const _: () = assert!(NUM_POLY_MIX_POWERS == 484);
+        const _: () = assert!(NUM_POLY_MIX_POWERS == 488);
         let poly_mix_pows = map_pow(poly_mix, POLY_MIX_POWERS);
         let poly_mix_pows: &[u32; ExtVal::EXT_SIZE * NUM_POLY_MIX_POWERS] =
             ExtVal::as_u32_slice(poly_mix_pows.as_slice())

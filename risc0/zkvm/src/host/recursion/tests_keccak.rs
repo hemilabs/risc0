@@ -16,10 +16,11 @@
 //! tests on the CPU.
 //!
 //! The proofs replay a recorded one: a checked-in Poseidon2 succinct receipt (the loop guest,
-//! 16,384 iterations, 2 segments of po2 16, proved at 5ac79f1c9), a fixed ZK-noise seed, and the
-//! query nonce the CPU grinder finds for them, which a test [PowGrinder] checks and returns
-//! (sites A and B re-grind deterministically). `record_identity_keccak_nonces` (ignored) grinds
-//! them again.
+//! 16,384 iterations, 2 segments of po2 16, proved on the 3.2 circuits by
+//! `record_identity_keccak_inner`), a fixed ZK-noise seed, and the query nonce the CPU grinder
+//! finds for them, which a test [PowGrinder] checks and returns (sites A and B re-grind
+//! deterministically). `record_identity_keccak_nonces` and `record_query_nonce_from_start`
+//! (ignored) grind them again; `record_k1_seal_vectors` makes the two seal-level vectors.
 
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -57,18 +58,18 @@ const NOISE_SEED: [u8; 32] = *b"keccak-identity-test-noise-seed1";
 
 /// The smallest valid 32-bit query nonce for [INNER] under [NOISE_SEED] (what the CPU grinder
 /// returns).
-const QUERY_NONCE: u64 = 5_879_238_445;
+const QUERY_NONCE: u64 = 22_392_703_170;
 
 /// A nonce of [INNER] under [NOISE_SEED] with 31 leading zero bits but not 32 (`I-POW-R`).
-const QUERY_NONCE_31: u64 = 233_704_741;
+const QUERY_NONCE_31: u64 = 1_923_677_545;
 
 /// Another query PoW start for the same proof, and the first valid nonce from it (what the CPU
 /// grinder returns from there; `record_query_nonce_from_start` grinds it again).
 const QUERY_POW_START_2: u64 = QUERY_NONCE + 1;
-const QUERY_NONCE_2: u64 = 9_529_537_200;
+const QUERY_NONCE_2: u64 = 22_741_127_927;
 
 /// SHA-256 of the replayed seal (its LE bytes).
-const SEAL_SHA256: &str = "53be86613b2f58c6c811f842c2e8fc3ca3b67e8a45a6fc279694a0b04e9a1cdc";
+const SEAL_SHA256: &str = "c7ea6ea3ede1970c063ed6d88816464133eb64290c2e556d902b20c4190889f4";
 
 /// Seal layout (words): the fixed part, then 17 queries of 1,107 words.
 const FIXED_WORDS: usize = 3_827;
@@ -171,7 +172,7 @@ fn keccak_identity_verifier_parameters_are_stable() {
     println!("keccak_identity() parameters digest = {}", params.digest());
     assert_eq!(
         params.digest(),
-        digest!("d6e0fd48297de984071051fadf4d7c9719b0aba40939a43404a3b216b7465b3e")
+        digest!("6b5320a5732c6e7e13610d85be40d00c106a01f58d98b990a7b2f209c46bf05e")
     );
 }
 
@@ -319,7 +320,8 @@ fn test_identity_keccak_trace() {
         t.get("root.code"),
         Some(hex::encode(KECCAK_IDENTITY_CONTROL_ID.as_bytes()).as_str())
     );
-    assert_eq!(t.get("pow.query.nonce"), Some("1,1584271149"));
+    let nonce = format!("{},{}", QUERY_NONCE >> 32, QUERY_NONCE & 0xffff_ffff);
+    assert_eq!(t.get("pow.query.nonce"), Some(nonce.as_str()));
     assert_eq!(t.get("mix").unwrap().split(',').count(), 20);
     assert_eq!(t.get("combo_u").unwrap().split(';').count(), 21);
     assert_eq!(t.get("final").unwrap().split(';').count(), 64);
@@ -1178,10 +1180,17 @@ fn test_model_verify_seal_ok_is_acceptance() {
     let claim: [u8; 32] = REPLAYED.claim.digest().as_bytes().try_into().unwrap();
     let (res, _) = verify_seal(&REPLAYED.seal, table, "bound", Opts::default());
     assert_eq!(res.unwrap(), claim);
-    // The first data-leaf word of query 0 (after the accum and code leaves and their paths), to
+    // The first data-leaf word (after the accum and code leaves and their paths) of a query that
+    // shares its top-layer subtree (position >> 17, of 16) with no other query, so no other
+    // query's path holds a copy of the changed node and the encoder still reproduces the seal; to
     // another canonical value: the session runs and sets no fact.
+    let (_, t) = trace_keccak(&REPLAYED.seal);
+    let pos = positions(&t);
+    let q = (0..17)
+        .find(|&q| pos.iter().filter(|&&p| p >> 17 == pos[q] >> 17).count() == 1)
+        .expect("a query alone in its top-layer subtree");
     let mut seal = REPLAYED.seal.clone();
-    let at = FIXED_WORDS + (12 + 17 * 8) + (23 + 17 * 8);
+    let at = FIXED_WORDS + q * QUERY_WORDS + (12 + 17 * 8) + (23 + 17 * 8);
     seal[at] = if seal[at] == 1 { 2 } else { 1 };
     let (res, _) = verify_seal(&seal, table, "bound", Opts::default());
     let err = res.unwrap_err();
@@ -1393,4 +1402,130 @@ fn record_identity_keccak_nonces() {
         n31 = grind_cpu(&state, 31, n31 + 1);
     }
     println!("QUERY_NONCE_31 = {n31}");
+}
+
+/// Where the recorders below write their files (`RISC0_KECCAK_TESTDATA_OUT`, a directory; copy
+/// the files into `testdata/` after checking them).
+fn record_out(name: &str) -> std::path::PathBuf {
+    let dir = std::env::var_os("RISC0_KECCAK_TESTDATA_OUT")
+        .expect("set RISC0_KECCAK_TESTDATA_OUT to the directory to write into");
+    std::path::Path::new(&dir).join(name)
+}
+
+/// The loop guest (`examples/loop.bin`, kernel `risc0_zkos_v1compat`) run for `count`
+/// iterations at segment po2 16, proved under `opts` (succinct or composite). The guest writes
+/// no journal, so the claim does not depend on `count`.
+fn loop_guest_receipt(count: u32, opts: &crate::ProverOpts) -> crate::Receipt {
+    const LOOP_ELF: &[u8] = include_bytes!("../../../examples/loop.bin");
+    let elf =
+        risc0_binfmt::ProgramBinary::new(LOOP_ELF, risc0_zkos_v1compat::V1COMPAT_ELF).encode();
+    let env = crate::ExecutorEnv::builder()
+        .write_slice(&[count])
+        .segment_limit_po2(16)
+        .build()
+        .unwrap();
+    let info = crate::get_prover_server(opts)
+        .unwrap()
+        .prove(env, &elf)
+        .unwrap();
+    println!(
+        "loop guest, {count} iterations: {} segments, claim {}",
+        info.stats.segments,
+        info.receipt.claim().unwrap().digest()
+    );
+    info.receipt
+}
+
+/// Records [INNER] (`testdata/identity-keccak-inner.bin`): the loop guest, 16,384 iterations (2
+/// segments of po2 16), proved on this build's prover to a Poseidon2 succinct receipt of the
+/// default control root. The nonces and [SEAL_SHA256] are then recorded again from it
+/// ([record_identity_keccak_nonces], [record_query_nonce_from_start]).
+#[test]
+#[ignore = "proves the loop guest; writes RISC0_KECCAK_TESTDATA_OUT/identity-keccak-inner.bin"]
+fn record_identity_keccak_inner() {
+    let inner = loop_guest_receipt(1 << 14, &crate::ProverOpts::succinct())
+        .inner
+        .succinct()
+        .unwrap()
+        .clone();
+    inner.verify_integrity().unwrap();
+    assert_eq!(inner.control_root().unwrap(), ALLOWED_CONTROL_ROOT);
+    std::fs::write(
+        record_out("identity-keccak-inner.bin"),
+        bincode::serialize(&inner).unwrap(),
+    )
+    .unwrap();
+    println!("INNER: claim {}", inner.claim.digest());
+}
+
+/// Records [OTHER_TREE_SEAL] and [OTHER_PROGRAM_SEAL] with real proofs of work (CPU grinder,
+/// OS noise):
+/// - `k1-identity-other-control-tree.seal`: the loop guest proved under a control tree of the
+///   default IDs plus one more, then identity.zkr under k1 over that receipt (through the
+///   identity prover directly: [identity_keccak] refuses an inner receipt of another root);
+/// - `k1-test-recursion-circuit.seal`: test_recursion_circuit.zkr under k1 at po2 17 over
+///   ([ALLOWED_CONTROL_ROOT], a digest).
+#[test]
+#[ignore = "grinds two 32-bit proofs of work on the CPU; writes RISC0_KECCAK_TESTDATA_OUT/k1-*.seal"]
+fn record_k1_seal_vectors() {
+    use risc0_circuit_recursion::prove::{zkr::get_zkr, DigestKind};
+
+    let seal_bytes = |seal: &[u32]| {
+        seal.iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect::<Vec<u8>>()
+    };
+    let k1_opts = || {
+        crate::ProverOpts::succinct()
+            .with_hashfn("keccak-256".to_string())
+            .with_control_ids(vec![KECCAK_IDENTITY_CONTROL_ID])
+    };
+
+    // identity.zkr over another control tree: the loop guest's one segment lifted under it.
+    let mut ids = crate::ALLOWED_CONTROL_IDS.to_vec();
+    ids.push(Digest::from([0x1111_1111u32; 8]));
+    let composite = loop_guest_receipt(1000, &crate::ProverOpts::composite());
+    let segments = &composite.inner.composite().unwrap().segments;
+    assert_eq!(segments.len(), 1);
+    let inner = super::lift_with_opts(
+        &segments[0],
+        crate::ProverOpts::succinct().with_control_ids(ids),
+    )
+    .unwrap();
+    let root = inner.control_root().unwrap();
+    assert_ne!(root, ALLOWED_CONTROL_ROOT);
+    let receipt = super::Prover::new_identity(&inner, k1_opts())
+        .unwrap()
+        .run()
+        .unwrap();
+    assert_eq!(statement_root(&receipt.seal), root);
+    std::fs::write(
+        record_out("k1-identity-other-control-tree.seal"),
+        seal_bytes(&receipt.seal),
+    )
+    .unwrap();
+    println!(
+        "other control tree: root {root}, {} words",
+        receipt.seal.len()
+    );
+
+    // test_recursion_circuit.zkr under k1.
+    let program = get_zkr("test_recursion_circuit.zkr", KECCAK_IDENTITY_PO2).unwrap();
+    let mut prover = risc0_circuit_recursion::prove::Prover::new(program.into(), "keccak-256");
+    prover.add_input_digest(&ALLOWED_CONTROL_ROOT, DigestKind::Poseidon2);
+    prover.add_input_digest(
+        &Digest::from([8, 9, 10, 11, 12, 13, 14, 15]),
+        DigestKind::Poseidon2,
+    );
+    let receipt = prover.run().unwrap();
+    assert_eq!(statement_root(&receipt.seal), ALLOWED_CONTROL_ROOT);
+    std::fs::write(
+        record_out("k1-test-recursion-circuit.seal"),
+        seal_bytes(&receipt.seal),
+    )
+    .unwrap();
+    println!(
+        "test_recursion_circuit under k1: {} words",
+        receipt.seal.len()
+    );
 }

@@ -201,11 +201,12 @@ impl From<constraints::ParseError> for InputError {
     }
 }
 
-/// The recursion po2 of the Poseidon2 programs, read from
-/// `risc0/zkvm/src/host/recursion/prove/mod.rs` (`pub const RECURSION_PO2: usize = 18;`):
-/// risc0-zkvm itself is not a dependency (it would bring the prover).
+/// The recursion po2 of the Poseidon2 programs, read from `risc0/zkvm/src/receipt/succinct.rs`
+/// (`pub const RECURSION_PO2: usize = 18;`, which the verifier requires of every default-protocol
+/// seal; the prover re-exports it): risc0-zkvm itself is not a dependency (it would bring the
+/// prover).
 pub fn zkvm_recursion_po2() -> Result<usize, InputError> {
-    const SRC: &str = include_str!("../../../risc0/zkvm/src/host/recursion/prove/mod.rs");
+    const SRC: &str = include_str!("../../../risc0/zkvm/src/receipt/succinct.rs");
     let pat = "pub const RECURSION_PO2: usize = ";
     let start = SRC
         .find(pat)
@@ -615,7 +616,7 @@ mod tests {
             .iter()
             .map(|c| (c.mix_degree, c.batched_polys(), c.max_degree))
             .collect();
-        assert_eq!(summary, [(1779, 179, 5), (8009, 331, 5), (15941, 1114, 5)]);
+        assert_eq!(summary, [(1761, 179, 5), (8018, 331, 5), (15941, 1114, 5)]);
         for id in CircuitId::ALL {
             let k = id.constraints().unwrap();
             println!("{}: {k:?}", id.name());

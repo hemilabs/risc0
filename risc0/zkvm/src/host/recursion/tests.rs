@@ -21,6 +21,7 @@ use risc0_zkp::{
     adapter::{CircuitInfo, PROOF_SYSTEM_INFO},
     core::digest::{digest, Digest, DIGEST_SHORTS},
     field::baby_bear::BabyBearElem,
+    verify::VerificationError,
 };
 use risc0_zkvm_methods::{multi_test::MultiTestSpec, MULTI_TEST_ELF, MULTI_TEST_ID};
 
@@ -613,7 +614,10 @@ fn test_po2_16() {
             proof_system_info: PROOF_SYSTEM_INFO,
             circuit_info: CircuitImpl::CIRCUIT_INFO,
         });
-    receipt.verify_integrity_with_context(&ctx).unwrap();
+    // The recursion prover can run a program at another size, but a succinct receipt is only
+    // valid at RECURSION_PO2, even when the control root commits to the program at that size.
+    let err = receipt.verify_integrity_with_context(&ctx).unwrap_err();
+    assert!(matches!(err, VerificationError::InvalidProof), "{err}");
 }
 
 #[test_log::test]
@@ -623,7 +627,7 @@ fn stable_root() {
 
     assert_eq!(
         ALLOWED_CONTROL_ROOT,
-        digest!("e6feef13db7aed4a731c7b0852de1f5c89b137726073f625d05333184d3a551d")
+        digest!("361e9e5b78c94f38bce5bb51b4c8c0464ade2e6b1a57500bb857a33443d0d775")
     );
 }
 
@@ -794,5 +798,46 @@ fn bench_prove_session_pipelined_po2_20() {
         "PIPELINED RESULT: {n_segments} segments in {total_secs:.3}s ({:.3}s/seg, {:.1} seg/s)",
         total_secs / n_segments as f64,
         n_segments as f64 / total_secs,
+    );
+}
+
+/// Records risc0-groth16's `tests/data/identity_p254_seal.{bin,json}` (the Metal Groth16 tests'
+/// fixture) into `RISC0_G16_FIXTURE_OUT`: multi_test `DoNothing` proved succinct, then
+/// `identity_p254`, with the claim digest and the default Groth16 verifier parameters' control
+/// root and BN254 control ID. Run it on the CPU prover (no GPU feature), as the fixture was made.
+#[test]
+#[ignore = "proves on this build's prover; writes RISC0_G16_FIXTURE_OUT/identity_p254_seal.{bin,json}"]
+fn record_groth16_identity_p254_fixture() {
+    let out = std::path::PathBuf::from(
+        std::env::var_os("RISC0_G16_FIXTURE_OUT").expect("set RISC0_G16_FIXTURE_OUT"),
+    );
+    let env = ExecutorEnv::builder()
+        .write(&MultiTestSpec::DoNothing)
+        .unwrap()
+        .build()
+        .unwrap();
+    let receipt = get_prover_server(&ProverOpts::succinct())
+        .unwrap()
+        .prove(env, MULTI_TEST_ELF)
+        .unwrap()
+        .receipt;
+    receipt.verify(MULTI_TEST_ID).unwrap();
+    let succinct = receipt.inner.succinct().unwrap();
+    assert_eq!(succinct.control_root().unwrap(), ALLOWED_CONTROL_ROOT);
+    let p254 = identity_p254(succinct).unwrap();
+    let claim = receipt.claim().unwrap().digest();
+    assert_eq!(p254.claim.digest(), claim);
+    let params = crate::Groth16ReceiptVerifierParameters::default();
+    std::fs::write(out.join("identity_p254_seal.bin"), p254.get_seal_bytes()).unwrap();
+    let json = format!(
+        "{{\n  \"control_root\": \"{}\",\n  \"claim_digest\": \"{}\",\n  \"bn254_control_id\": \"{}\"\n}}\n",
+        params.control_root, claim, params.bn254_control_id
+    );
+    std::fs::write(out.join("identity_p254_seal.json"), json).unwrap();
+    println!(
+        "identity_p254: {} seal bytes, claim {claim}, control root {}, BN254 control ID {}",
+        p254.get_seal_bytes().len(),
+        params.control_root,
+        params.bn254_control_id
     );
 }

@@ -29,9 +29,9 @@ Inputs (kernels/cuda, checked in) -> outputs (OUTDIR, never checked in):
   ec_regroup_metal.py  -> eval_check_split_rg.metal + kernels ec_rg_part_0 .. 13 (--split-rg)
 
 Monolith: poly_fp (zirgen output, 12k lines) becomes a `static inline` function whose first
-parameter is `const device FpExt* poly_mix` (CUDA reads a `__constant__ FpExt poly_mix[158]`
+parameter is `const device FpExt* poly_mix` (CUDA reads a `__constant__ FpExt poly_mix[160]`
 symbol filled with cudaMemcpyToSymbol; Metal has no writable program-scope memory, so the host
-binds the 158 mix powers as buffer 0). The kernel `eval_check` (a generated block) is the port of
+binds the 160 mix powers as buffer 0). The kernel `eval_check` (a generated block) is the port of
 ffi_supra.cu's `eval_check` (CUDA branch: `pow(rou, cycle)`).
 
 Split (--split): eval_check_split.cu (eval_check_split.py + ec_lazyredc.py output) after selecting
@@ -64,7 +64,7 @@ measured eval_check at po2 18 44.2 -> 27.8 ms per call on the M5 Max: parts 0 an
 6-part split compiled to 2.6 / 3.1 KB per-thread stacks, every regrouped part to <= 1.1 KB.
 
 Kernel bindings (all modes; RecEvalParams is defined in the generated prelude, 16 B):
-  buffer(0) poly_mix  const device FpExt*  158 mix powers (CUDA __constant__ poly_mix)
+  buffer(0) poly_mix  const device FpExt*  160 mix powers (CUDA __constant__ poly_mix)
   buffer(1) check     device Fp*           4 * domain (column-major, as CUDA)
   buffer(2) ctrl      const device Fp*
   buffer(3) data      const device Fp*
@@ -133,7 +133,7 @@ NS = 'risc0::circuit::recursion::cuda'
 HOST_PREFIX = '//c2m- '
 
 BINDINGS = """\
-// buffer(0) poly_mix  const device FpExt*  158 mix powers (CUDA __constant__ poly_mix)
+// buffer(0) poly_mix  const device FpExt*  160 mix powers (CUDA __constant__ poly_mix)
 // buffer(1) check     device Fp*           4 * domain, column-major
 // buffer(2) ctrl      const device Fp*
 // buffer(3) data      const device Fp*
@@ -281,7 +281,7 @@ static inline __attribute__((always_inline)) Fp rlf_fin(uint64_t x) {
 }
 """
 # C13: the mix-power read of every RecLz accumulation step (rec_lz_add) as one 16-byte uint4
-# load (the 158 powers sit in a HAL-owned buffer at offset 0, FpExt = 4 words, so every power is
+# load (the 160 powers sit in a HAL-owned buffer at offset 0, FpExt = 4 words, so every power is
 # 16-byte aligned) instead of four 4-byte loads. Measured -6.5 % per eval_check call (po2 18);
 # a 32-byte ulong4 pair load (K1's form) was +40 %. The four-load form stays in the metallib as
 # eval_check_split_lz_u32.metal (kernels ec_lz32_part_0..5, RISC0_METAL_REC_LZ_UINT4=0).
@@ -378,7 +378,7 @@ def rg_lz(lz_text):
 # Lines with no Metal meaning, kept as comments (reversible).
 DISABLE = [
     r'#include "cuda\.h"', r'#include "eval_check\.cuh"', r'#include <cstdint>',
-    r'#include <cstring>', r'#include <stdexcept>', r'__constant__ FpExt poly_mix\[158\];',
+    r'#include <cstring>', r'#include <stdexcept>', r'__constant__ FpExt poly_mix\[\d+\];',
     r'#define EC_PART_BOUNDS __launch_bounds__\(kBlock, 1\)',
 ]
 DISABLED = '// cuda2metal (not used): '
@@ -451,30 +451,35 @@ def rules():
 # products (fp_mul, lz2_prod), +2 RecLz accumulations (lz_add_call), +2 mix reads (monolith),
 # +4 lazy-Fp REDCs (lz2_fin), and the HIP-only bodies of the split sources grew by 24 (split) /
 # 28 (regrouped) lines (select.dropped_lines). 3.0 values in the comments.
+# 3.2 re-pin (the regenerated recursion circuit, zirgen 49f8a38): 160 poly_mix powers and 5 fewer
+# ops. fp_mul -1 (monolith) / -3 (split) / -2 (regrouped), poly_mix reads -6 (monolith), lz_add_call
+# -6 / -11, lz2_fin -3, and the HIP-only bodies shorter by 18 / 33 lines. The regrouped split
+# (GROUPS re-derived for its 118 leaves) reads 3 more mix entries across its parts. The 3.0
+# figures in the comments are unchanged.
 PINNED = {
     'eval_check': {
         'include_fp': 1, 'disable': 2, 'qual.device': 1, 'poly_mix_def': 1, 'ptr_param': 5,
-        'kernels': 1, 'tally.poly_mix_read': 1230, 'tally.data_read': 669,  # 3.0: 1228
-        'tally.fp_mul': 4681,  # 3.0: 4679
+        'kernels': 1, 'tally.poly_mix_read': 1224, 'tally.data_read': 669,  # 3.0: 1228
+        'tally.fp_mul': 4680,  # 3.0: 4679
     },
     'eval_check_split': {
         # 59 directives (#if/#ifdef/#elif/#else/#endif) resolved, 14188 HIP-only lines dropped
         # (3.0: 14164).
-        'select.directives': 59, 'select.dropped_lines': 14188,
+        'select.directives': 59, 'select.dropped_lines': 14170,
         'include_fp': 1, 'disable': 6, 'constexpr': 2, 'inv_rate': 1,
         # 6 RecLz helpers + 6 parts + poly_fp_part + ec_part_body.
         'qual.force': 14,
-        'poly_mix_def': 7, 'poly_mix_call': 7, 'lz_add_def': 1, 'lz_add_call': 1062,  # 3.0: 1060
+        'poly_mix_def': 7, 'poly_mix_call': 7, 'lz_add_def': 1, 'lz_add_call': 1056,  # 3.0: 1060
         'lz_mix_ptr': 1, 'thread_ref': 3, 'thread_u32_ptr': 5,
         # 40 in the parts/dispatcher/body + 15 in the commented CUDA host code.
         'ptr_param': 55, 'check_param': 2, 'body_def': 1, 'gid': 1, 'ext_index': 4,
         'host.lines': 51, 'kernels': 6, 'tally.poly_mix_read': 172,
-        'tally.data_read': 1371, 'tally.fp_mul': 4857,  # 3.0: 4855
+        'tally.data_read': 1371, 'tally.fp_mul': 4854,  # 3.0: 4855
     },
     'eval_check_split_lz': {
         # ec_lazyfp.py 'lz2' on the six parts (C12): products made lazy / REDCs emitted.
         # 3.0: lz2_prod 4855, lz2_fin 2557.
-        'lz.parts': 6, 'lz.kernels': 6, 'lz.header': 1, 'lz.lz2_prod': 4857, 'lz.lz2_fin': 2561,
+        'lz.parts': 6, 'lz.kernels': 6, 'lz.header': 1, 'lz.lz2_prod': 4854, 'lz.lz2_fin': 2558,
         'lz.uint4_add': 1,  # C13: rec_lz_add's mix read as one uint4 load (no &poly_mix[k])
         'tally.poly_mix_read': 171, 'tally.data_read': 1371, 'tally.fp_mul': 0,
     },
@@ -482,23 +487,23 @@ PINNED = {
         # The regrouped split (C15, ec_regroup_metal.py): 14 parts, the same rules and selection.
         # Fewer HIP-only lines than the CUDA split: its per-part HIP variants are keyed by the
         # 6-part numbering (they never reach Metal either way).
-        'select.directives': 59, 'select.dropped_lines': 6610,  # 3.0: 6582
+        'select.directives': 59, 'select.dropped_lines': 6577,  # 3.0: 6582
         'include_fp': 1, 'disable': 6, 'constexpr': 2, 'inv_rate': 1,
         # 6 RecLz helpers + 14 parts + poly_fp_part + ec_part_body.
         'qual.force': 22,
-        'poly_mix_def': 15, 'poly_mix_call': 15, 'lz_add_def': 1, 'lz_add_call': 1076,  # 3.0: 1074
+        'poly_mix_def': 15, 'poly_mix_call': 15, 'lz_add_def': 1, 'lz_add_call': 1065,  # 3.0: 1074
         'lz_mix_ptr': 1, 'thread_ref': 3, 'thread_u32_ptr': 5,
         # 80 in the parts/dispatcher/body + 15 in the commented CUDA host code.
         'ptr_param': 95, 'check_param': 2, 'body_def': 1, 'gid': 1, 'ext_index': 4,
-        'host.lines': 51, 'kernels': 14, 'tally.poly_mix_read': 184,
-        'tally.data_read': 1829, 'tally.fp_mul': 5049,  # 3.0: 5047
+        'host.lines': 51, 'kernels': 14, 'tally.poly_mix_read': 187,
+        'tally.data_read': 1828, 'tally.fp_mul': 5047,  # 3.0: 5047
     },
     'eval_check_split_rg_lz': {
         # The lazy Fp form ('lz2', uint4 mix loads) of RG, kernels ec_rg_part_0..13.
         # 3.0: lz2_prod 5047, lz2_fin 2673.
-        'lz.parts': 14, 'lz.kernels': 14, 'lz.header': 1, 'lz.lz2_prod': 5049, 'lz.lz2_fin': 2677,
+        'lz.parts': 14, 'lz.kernels': 14, 'lz.header': 1, 'lz.lz2_prod': 5047, 'lz.lz2_fin': 2674,
         'lz.uint4_add': 1, 'rg.kernels': 14, 'rg.header': 1,
-        'tally.poly_mix_read': 183, 'tally.data_read': 1829, 'tally.fp_mul': 0,
+        'tally.poly_mix_read': 186, 'tally.data_read': 1828, 'tally.fp_mul': 0,
     },
     'eval_check_split_lz_u32': {
         # The C12 form of eval_check_split_lz (C13's revert, RISC0_METAL_REC_LZ_UINT4=0).

@@ -134,11 +134,6 @@ export default {
           label: "Local Proving",
           id: "generating-proofs/local-proving",
         },
-        {
-          type: "doc",
-          label: "Remote Proving",
-          id: "generating-proofs/remote-proving",
-        },
       ],
     },
     {
@@ -220,11 +215,6 @@ export default {
           type: "link",
           label: "Advisories",
           href: "https://github.com/risc0/risc0/security/advisories",
-        },
-        {
-          type: "link",
-          label: "Bug Bounty",
-          href: "https://hackenproof.com/programs/risc-zero-zkvm",
         },
         {
           type: "doc",

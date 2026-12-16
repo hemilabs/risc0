@@ -92,19 +92,20 @@ export default async function createConfigAsync() {
         "@docusaurus/plugin-client-redirects",
         {
           createRedirects(existingPath) {
+            // Remote proving is gone; send its old paths to the proving options.
             if (
-              existingPath.includes("/api/generating-proofs/remote-proving")
+              existingPath.includes("/api/generating-proofs/proving-options")
             ) {
               return [
+                "/api/generating-proofs/remote-proving",
+                "/bonsai",
+                "/bonsai/quickstart",
+              ].map((path) =>
                 existingPath.replace(
-                  "/api/generating-proofs/remote-proving",
-                  "/bonsai",
+                  "/api/generating-proofs/proving-options",
+                  path,
                 ),
-                existingPath.replace(
-                  "/api/generating-proofs/remote-proving",
-                  "/bonsai/quickstart",
-                ),
-              ];
+              );
             }
             if (existingPath.includes("/zkvm/precompiles")) {
               return [
@@ -142,14 +143,6 @@ export default async function createConfigAsync() {
         integrity:
           "sha384-odtC+0UGzzFL/6PNoE8rX/SPcQDXBJ+uRepguP4QkPCm2LBxH3FA3y+fKSiJ+AmM",
         crossorigin: "anonymous",
-      },
-    ],
-
-    scripts: [
-      {
-        src: "https://plausible.io/js/script.js",
-        "data-domain": "risczero.com",
-        defer: true,
       },
     ],
 
@@ -195,11 +188,6 @@ export default async function createConfigAsync() {
               className: "docsVersionDropdown",
             },
             {
-              href: "https://www.risczero.com/blog",
-              position: "right",
-              label: "Blog",
-            },
-            {
               href: "https://github.com/risc0",
               position: "right",
               label: "GitHub",
@@ -209,10 +197,6 @@ export default async function createConfigAsync() {
               position: "right",
               label: "Community",
               items: [
-                {
-                  label: "Discord",
-                  href: "https://discord.gg/risczero",
-                },
                 {
                   label: "Twitter",
                   href: "https://twitter.com/risczero",
@@ -244,32 +228,8 @@ export default async function createConfigAsync() {
             {
               items: [
                 {
-                  label: "Blog",
-                  href: "https://www.risczero.com/blog",
-                },
-                {
-                  label: "Careers",
-                  href: "https://jobs.ashbyhq.com/RiscZero",
-                },
-                {
-                  label: "Reports & Benchmarks",
-                  href: "https://reports.risczero.com",
-                },
-                {
-                  label: "Bug Bounties",
-                  href: "https://hackenproof.com/company/risc-zero/programs",
-                },
-              ],
-            },
-            {
-              items: [
-                {
                   label: "GitHub",
                   href: "https://github.com/risc0",
-                },
-                {
-                  label: "Discord",
-                  href: "https://discord.com/invite/risczero",
                 },
                 {
                   label: "X",
@@ -294,9 +254,9 @@ export default async function createConfigAsync() {
           respectPrefersColorScheme: false,
         },
         algolia: {
-          appId: "TQC8F4X8Z5",
-          apiKey: "b9687cf1594ea03ea3a92eaf103b2763", // Public API key
-          indexName: "risczero",
+          appId: "ZCZDPHYHKH",
+          apiKey: "9fe8b9b5a0f08f1df1fc4dc90086ee43", // Public API key
+          indexName: "docs",
           searchPagePath: "search",
 
           // Leaving at the default of `true` for now

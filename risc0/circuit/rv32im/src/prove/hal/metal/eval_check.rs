@@ -17,9 +17,9 @@
 //! R10 (PLAN 4.2): eval_check runs the baseline `eval_check` kernel (R6's translation of CUDA
 //! `eval_check_0..3.cu` + `eval_check_kernel.cu` by `cuda2metal.py eval`). The host side mirrors
 //! `hal/cuda.rs::eval_check` / `risc0_circuit_rv32im_cuda_eval_check`:
-//! - the `NUM_POLY_MIX_POWERS` poly_mix powers (484 on the 3.1 circuit, 458 on 3.0) are computed
+//! - the `NUM_POLY_MIX_POWERS` poly_mix powers (488 on the 3.2 circuit, 484 on 3.1) are computed
 //!   on the CPU (`map_pow(poly_mix, POLY_MIX_POWERS)`) and copied into the HAL-owned
-//!   `ScratchBuffers::poly_mix` buffer (CUDA copies them into `__constant__` memory; 7744 B is
+//!   `ScratchBuffers::poly_mix` buffer (CUDA copies them into `__constant__` memory; 7808 B is
 //!   above the 4 KB `set_bytes` limit, so here it is a `const device FpExt*` binding);
 //! - one dispatch of `ceil(domain / 256)` threadgroups of 256 threads (CUDA `EVAL_CHECK_THREADS`),
 //!   then the batch is closed with a sync (end of a circuit phase, PLAN 2.6);
@@ -31,7 +31,7 @@
 //! `eval_check_ef.cu`, except that CUDA's one-thread `ef_prep`/`ef_prep_n` kernels are replaced by
 //! a CPU table builder ([ef_table], PLAN 4.2): the `EF_NPM`-entry poly_mix table (`EF_NPC` powers,
 //! `RK_QN` products, `RK_HN` hoisted out/mix terms from the generated `rk_hoist`; all from the
-//! generated `ef_tables.rs`: 642 = 484 + 109 + 49 on the 3.1 circuit, 627 = 458 + 107 + 62 on 3.0),
+//! generated `ef_tables.rs`: 646 = 488 + 109 + 49 on the 3.2 circuit, 642 = 484 + 109 + 49 on 3.1),
 //! its NBETA-folded copy and
 //! the 4 vanishing quotients go into one shared buffer; then `ef_eval_split` (even threadgroups:
 //! main chain into `check`, odd: LogUp chain into the scratch partials) and `ef_combine`
@@ -695,7 +695,10 @@ const _: () = assert!(ef::EF_NPC == NUM_POLY_MIX_POWERS);
 const _: () = assert!(ef::EF_NPM == ef::EF_NPC + ef::RK_QN + ef::RK_HN);
 // The table size the 3.1 circuit's kernels were validated with (P31-03: 484 powers + 109 products
 // + 49 hoisted terms). A literal on purpose: a regenerated circuit must fail here until its
-// evalfast kernels have been re-checked bit-exact (docs/metal-port/notes/P31-03.md).
+// evalfast kernels have been re-checked bit-exact (docs/metal-port/notes/P31-03.md). The 3.2
+// circuit's kernels are regenerated (488 + 109 + 49 = 646) and bit-exact on CUDA and ROCm, but
+// not yet re-checked on Metal: run `cargo test -p risc0-circuit-rv32im --features metal --lib` on
+// a Mac, then set this to 646 and the literal below to 488.
 const _: () = assert!(ef::EF_NPM == 642);
 
 /// The evalfast table buffer contents (CUDA `ef_prep` + `ef_prep_n` on the host; the kernel reads
@@ -738,7 +741,8 @@ pub(crate) fn ef_table(
 // The baseline kernel's `poly_mix` table has `kNumPolyMixPows` entries (eval_check.cuh), and
 // evalfast is generated for the same count (EF_NPC; to_metal.py checks it against
 // kNumPolyMixPows and the kernel static_asserts it); a circuit change must regenerate both. 484 is
-// the 3.1 circuit (458 on 3.0), kept as a literal tripwire like the EF_NPM one above.
+// the 3.1 circuit (458 on 3.0; 488 on 3.2, pending the Metal re-check above), kept as a literal
+// tripwire like the EF_NPM one above.
 const _: () = assert!(NUM_POLY_MIX_POWERS == 484);
 const _: () = assert!(std::mem::size_of::<ExtVal>() == 4 * std::mem::size_of::<u32>());
 const _: () = assert!(std::mem::size_of::<Val>() == std::mem::size_of::<u32>());

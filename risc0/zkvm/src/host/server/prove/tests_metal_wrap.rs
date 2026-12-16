@@ -166,7 +166,7 @@ fn wrap_job(sampler: &Sampler, base: u64, budget: Option<u64>, po2: u32, cycles:
     let stark_peak = sampler.phase();
     let held = sampler.current();
     succinct.verify(MULTI_TEST_ID).unwrap();
-    // P31-14: bound to the release-3.1 recursion parameters (control root e6feef13...).
+    // Bound to the release-3.2 recursion parameters (control root 361e9e5b...).
     assert_eq!(
         succinct.inner.succinct().unwrap().verifier_parameters,
         crate::SuccinctReceiptVerifierParameters::default().digest()
@@ -183,12 +183,12 @@ fn wrap_job(sampler: &Sampler, base: u64, budget: Option<u64>, po2: u32, cycles:
     let wrap_peak = sampler.phase();
     assert!(matches!(groth16.inner, InnerReceipt::Groth16(_)));
     groth16.verify(MULTI_TEST_ID).unwrap();
-    // P31-14: the release-3.1 Groth16 parameters (control root e6feef13..., BN254 identity
-    // de81d091..., the v0.2.0 key): selector e71e6620, not 3.0's 73c457ba.
+    // The release-3.2 Groth16 parameters (control root 361e9e5b..., BN254 identity 1b90cf3d...,
+    // the v0.3.0 key): selector 2f34b762, not 3.1's e71e6620 or 3.0's 73c457ba.
     let g16 = groth16.inner.groth16().unwrap();
     assert_eq!(
         g16.verifier_parameters,
-        risc0_zkp::digest!("e71e6620a834f4d8dc1998476b865a9a6437a14474f9442cf8664f9ec22a5eee")
+        risc0_zkp::digest!("2f34b762b3b9a25873f167d89564d1ca82713587e94cb63d6b6da047a903e605")
     );
     assert_eq!(
         groth16.claim().unwrap().digest(),

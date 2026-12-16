@@ -98,11 +98,11 @@ UP30_FIXTURE = os.path.join(HERE, 'testdata', 'step_exec_up30.cu.xz')
 UP30_SHA256 = '0377b13c58ddbd58e56df437a9d3747faa9909d2ba95d03972d5fe8e0d503cb6'
 UP30_SPLIT_SHA256 = '964665e6a6cf5c6ceced905d3138fed6730c8a1c4baf7f7a3ca6729011c7099e'
 UP30_SPLIT_LINES = 53092
-# The current 3.1 `step_exec.cu` split (zirgen output of release-3.1 incl. the BIT_AND_ELEM fix
-# 84a449919). A change here means zirgen re-emitted the circuit: review the new split and the
-# cuda2metal_steps.py pins together, then update this value.
-CUR_SPLIT_SHA256 = 'ea7ae4820cc1cdfe776325c907cee718f059890a149b0058557c443287fbd581'
-CUR_SPLIT_LINES = 53141
+# The current `step_exec.cu` split: the 3.2 recursion circuit (zirgen 49f8a38; 3.1's was
+# ea7ae482..., 53141 lines). A change here means zirgen re-emitted the circuit: review the new split
+# and the cuda2metal_steps.py pins together, then update this value.
+CUR_SPLIT_SHA256 = 'c3c4f854246544e3528c1a497ce51d67786573558fe9208a12255e221c064dd9'
+CUR_SPLIT_LINES = 52864
 
 SEL_RE = re.compile(r'^\s*auto (x\d+) = arg0\[(\d+) \* steps \+ \(\(cycle - 0\) & mask\)\];$')
 CONST_RE = re.compile(r'^  Fp x(\d+)\((-?\d+)\);$')

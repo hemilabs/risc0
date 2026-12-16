@@ -1,0 +1,31 @@
+[INFO]  snarkJS: Reading r1cs
+[INFO]  snarkJS: Reading tauG1
+[INFO]  snarkJS: Reading tauG2
+[INFO]  snarkJS: Reading alphatauG1
+[INFO]  snarkJS: Reading betatauG1
+[INFO]  snarkJS: Circuit hash: 
+		429cec0e fd791946 4982ac84 69b37240
+		6640466d c4a9fa5a 8dbf388d ceb01ec9
+		dd54f44e a58c1b59 c9f4b42d ef5449ef
+		39469668 a523c95c e03486ef 913bdb47
+[INFO]  snarkJS: Circuit Hash: 
+		429cec0e fd791946 4982ac84 69b37240
+		6640466d c4a9fa5a 8dbf388d ceb01ec9
+		dd54f44e a58c1b59 c9f4b42d ef5449ef
+		39469668 a523c95c e03486ef 913bdb47
+[INFO]  snarkJS: -------------------------
+[INFO]  snarkJS: contribution #2 Final Beacon phase2:
+		6c5d338d 5766511c 8512919e e57f3566
+		0f1485a0 9ae1677e e3b7eb6e e1560099
+		a8cb2b36 48bd4c75 6b1020b8 98853398
+		ceab2f0e 5880f30a f4a2e0e6 e40ef9b6
+[INFO]  snarkJS: Beacon generator: 0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+[INFO]  snarkJS: Beacon iterations Exp: 10
+[INFO]  snarkJS: -------------------------
+[INFO]  snarkJS: contribution #1 1st Contributor Name:
+		9c0ef298 5f6f01e3 300742d2 c0c05dc0
+		9cd90bcd bcbb4739 60bc49d3 aaf21dbb
+		d14c492c a7f2740b 08cf0723 4226784d
+		cc14cde2 5a2bd45d 7b0437e8 a4f2bc5b
+[INFO]  snarkJS: -------------------------
+[INFO]  snarkJS: ZKey Ok!

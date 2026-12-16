@@ -141,8 +141,8 @@ RV_EVAL_FN(risc0_circuit_rv32im_intel_eval_check)(
 #ifdef RISC0_INTEL_EVAL_FAST
         // The vanishing quotient 1/((3*rou^cycle)^(2^po2) - 1) takes only 4
         // values over the coset (rou^(2^po2) is a primitive 4th root), so the
-        // host appends them after the 484 poly_mix powers (see intel.rs).
-        const Fp* qtab = reinterpret_cast<const Fp*>(poly_mix + 484);
+        // host appends them after the 488 poly_mix powers (see intel.rs).
+        const Fp* qtab = reinterpret_cast<const Fp*>(poly_mix + 488);
 #endif
         Fp rou_val;
         std::memcpy(&rou_val, &rou_raw, sizeof(uint32_t));
@@ -159,7 +159,7 @@ RV_EVAL_FN(risc0_circuit_rv32im_intel_eval_check)(
             }
         }
         const uint32_t wgsz = WG_SIZE;
-        constexpr uint32_t POLY_MIX_COUNT = 484;
+        constexpr uint32_t POLY_MIX_COUNT = 488;
         // Output rows (see RK_OUT_ROWS / RK_CYCLE / RK_OUT_INDEX above).
         const uint32_t out_rows = RK_OUT_ROWS(domain);
 #ifdef RK_NWORDS

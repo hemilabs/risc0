@@ -18,11 +18,11 @@ use hex_literal_free::h32;
 
 /// `KECCAK_IDENTITY_CONTROL_ID`: the code root, Facts' `CONTROL_ID`.
 pub const CONTROL_ID: [u8; 32] =
-    h32("d65f139e939d591f009dcb3c6d8a8cf32203d769911eea913f1bb77d67f2ca52");
+    h32("493156dd21001e549e3d3a1e9d599109af66ad976569ef03f6ecc898e2e8dde1");
 /// `ALLOWED_CONTROL_ROOT`: the inner Poseidon2 control root inserted as the even `out[0..16]`
 /// words (Facts' `INNER_CONTROL_ROOT`).
 pub const INNER_CONTROL_ROOT: [u8; 32] =
-    h32("e6feef13db7aed4a731c7b0852de1f5c89b137726073f625d05333184d3a551d");
+    h32("361e9e5b78c94f38bce5bb51b4c8c0464ade2e6b1a57500bb857a33443d0d775");
 /// The transcript state after mixing H("RISC0_STARK:k1__") and H("RECURSION:rev1v1"), which
 /// Facts embeds (the model recomputes it and checks the constant).
 pub const STATE0: [u8; 32] =
