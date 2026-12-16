@@ -899,7 +899,7 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-keccak"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -913,7 +913,7 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-recursion"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -924,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "risc0-circuit-rv32im"
-version = "4.1.0"
+version = "4.2.0"
 dependencies = [
  "anyhow",
  "bit-vec",
@@ -948,7 +948,7 @@ dependencies = [
 
 [[package]]
 name = "risc0-groth16"
-version = "3.0.6"
+version = "3.0.7"
 dependencies = [
  "anyhow",
  "ark-bn254",
@@ -999,7 +999,7 @@ dependencies = [
 
 [[package]]
 name = "risc0-zkvm"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "anyhow",
  "borsh",

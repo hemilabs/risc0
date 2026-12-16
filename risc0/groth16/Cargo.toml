@@ -1,7 +1,7 @@
 [package]
 name = "risc0-groth16"
 description = "RISC Zero Groth16"
-version = "3.0.6"
+version = "3.0.7"
 edition = { workspace = true }
 license = { workspace = true }
 homepage = { workspace = true }
@@ -42,7 +42,8 @@ test-log = { version = "0.2", default-features = false, features = ["trace"] }
 
 [package.metadata.docs.rs]
 rustdoc-args = ["--cfg", "docsrs"]
-all-features = true
+# NOTE: cuda is excluded because its build script requires nvcc.
+features = ["prove", "std", "unstable"]
 
 [features]
 cuda = [

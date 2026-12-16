@@ -30,6 +30,7 @@ use risc0_zkp::{
     adapter::{CircuitInfo as _, PROOF_SYSTEM_INFO},
     core::{digest::Digest, hash::poseidon2::Poseidon2HashSuite},
     hal::{Buffer, CircuitHal, Hal},
+    verify::VerificationError,
 };
 
 use self::{
@@ -76,8 +77,23 @@ pub trait KeccakProver {
 pub fn verify_seal(seal: &[u32]) -> Result<()> {
     let hash_suite = Poseidon2HashSuite::new_suite();
 
-    // We don't have a `code' buffer to verify.
-    let check_code_fn = |_: u32, _: &Digest| Ok(());
+    // We don't have a `code' buffer to verify, but we use this callback (which receives the
+    // po2 of the trace as read from the seal) to check the `total_cycles` global. The circuit
+    // constrains the row preceding each first-cycle row (circularly) to have cycle number
+    // `total_cycles - 1`, so requiring `total_cycles == 2^po2` ensures that the trace contains
+    // exactly one execution. This matches the check done by the keccak lift predicate.
+    let check_code_fn = |po2: u32, _: &Digest| {
+        let total_cycles =
+            decode_total_cycles(seal).ok_or(VerificationError::ReceiptFormatError)?;
+        let expected = 1u32
+            .checked_shl(po2)
+            .ok_or(VerificationError::ReceiptFormatError)?;
+        if total_cycles != expected {
+            tracing::debug!("total_cycles global ({total_cycles}) != 2^po2 ({expected})");
+            return Err(VerificationError::InvalidProof);
+        }
+        Ok(())
+    };
 
     Ok(risc0_zkp::verify::verify(
         &CircuitImpl,
@@ -146,6 +162,13 @@ pub fn metal_warmup() {
         Ok(report) => tracing::debug!("keccak Metal warmup: {report:?}"),
         Err(e) => tracing::warn!("keccak Metal warmup failed: {e:#}"),
     }
+}
+
+/// Decodes the `total_cycles` global from a keccak seal.
+fn decode_total_cycles(seal: &[u32]) -> Option<u32> {
+    let io: &[Val] =
+        bytemuck::checked::try_cast_slice(seal.get(..CircuitImpl::OUTPUT_SIZE)?).ok()?;
+    Some(io[LAYOUT_GLOBAL.total_cycles._super.offset].into())
 }
 
 pub fn keccak_prover() -> Result<Box<dyn KeccakProver>> {
