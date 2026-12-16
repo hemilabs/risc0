@@ -297,10 +297,8 @@ mod tests {
         let leaves: Vec<Digest> = (0..5u32)
             .map(|i| Digest::new([i + 1, 2, 3, 4, 5, 6, 7, 8]))
             .collect();
-        let grp = MerkleGroup {
-            depth: 4,
-            leaves: leaves.clone(),
-        };
+        // At the real depth: verify takes only proofs of ALLOWED_CODE_MERKLE_DEPTH digests.
+        let grp = MerkleGroup::new(leaves.clone()).unwrap();
         let root = grp.calc_root(hashfn);
         let proof = grp.get_proof_by_index(1, hashfn);
         proof.verify(&leaves[1], &root, hashfn).unwrap();
