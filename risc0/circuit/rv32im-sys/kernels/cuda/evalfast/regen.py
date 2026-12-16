@@ -43,6 +43,8 @@ followed by the CUDA post-passes in this directory (PASSES below):
  12. mksm2.py: per-phase 64 hottest slab words in shared memory
  13. mksub.py: every chain function split in two at its narrowest point
      between 45% and 55% of its body (the tail is a __noinline__ template)
+ 14. sm70_cuda.py: the preamble's lazy reductions as compare-and-subtract
+     below sm_75 (Volta has no IMNMX); CUDA only
 
 Each pass prints what it did; EXPECT pins those lines, so a change in the
 circuit or a pass that changes the shape of the kernel fails here first: re-run
@@ -95,6 +97,7 @@ import hoist_hip  # noqa: E402
 import inline_hip  # noqa: E402
 import opq_hip  # noqa: E402
 import pmlag_hip  # noqa: E402
+import sm70_cuda  # noqa: E402
 import smem_hip  # noqa: E402
 import to_hip  # noqa: E402
 import to_metal  # noqa: E402
@@ -106,27 +109,27 @@ OUT = os.path.join(SYS, 'kernels', 'cuda', 'eval_check_ef.cu')
 OUT_HIP = os.path.join(SYS, 'kernels', 'cuda', 'eval_check_ef_hip.cu')
 HIP_LAST = 'remat_lu.py'
 # wmma_hip.py (after to_hip.py): the poly_mix chains on the gfx12 matrix units.
-WMMA_EXPECT = ('wmma_hip: 132 of 259 chains, 4744 of 5031 Fp links on the matrix units (wmin 6, 1 x 24 '
+WMMA_EXPECT = ('wmma_hip: 132 of 261 chains, 4726 of 5013 Fp links on the matrix units (wmin 6, 1 x 24 '
                'slots, group 48), 0 chains without a free region')
 # hoist_hip.py (after wmma_hip.py): the trace loads issued one window of statements ahead of their uses.
-HOIST_EXPECT = 'hoist_hip: 22 functions, 3841 trace loads issued one window ahead (window 8)'
+HOIST_EXPECT = 'hoist_hip: 22 functions, 3855 trace loads issued one window ahead (window 8)'
 # args_hip.py (last): 32-bit cycle/steps; the kernel pointers from ef_ptrs instead of call arguments.
 ARGS_EXPECT = 'args_hip: 32-bit cycle/steps, 101 signatures and 20 calls without 95 pointer arguments'
 # inline_hip.py (last): the chain functions inlined into ef_eval_split, one opaque row index each.
 INLINE_EXPECT = 'inline_hip: 21 chain functions inlined, 22 opaque row indices'
 # smem_hip.py (last): on gfx11 each phase's 32 most accessed slab words in LDS.
-SMEM_EXPECT = ('smem_hip: 22 functions; gfx11 LDS words: main 32 of 84 (539 of 767 accesses), LogUp 32 of 84 '
-               '(104 of 236)')
+SMEM_EXPECT = ('smem_hip: 22 functions; gfx11 LDS words: main 32 of 84 (541 of 765 accesses), LogUp 32 of 80 '
+               '(96 of 220)')
 # pmlag_hip.py (last): the scalar links' constants loaded <= 4 links ahead, the FpExt-term links' and
 # chained closures' constant rows not before the accumulator they depend on; in the gfx12 variant the
 # plain links (outside the WMMA chains) only.
-PMLAG_EXPECT = ('pmlag_hip: 22 functions, 5127 links and 157 closures with lagged constants (W 4)')
-PMLAG_GFX12_EXPECT = ('pmlag_hip: 22 functions, 382 plain links and 157 closures with lagged constants (W 4)')
+PMLAG_EXPECT = ('pmlag_hip: 22 functions, 5109 links and 159 closures with lagged constants (W 4)')
+PMLAG_GFX12_EXPECT = ('pmlag_hip: 22 functions, 382 plain links and 159 closures with lagged constants (W 4)')
 # opq_hip.py (both variants; the barriers are empty outside gfx11)
 OPQ_EXPECT = 'opq_hip: EF_OPQ64 at 5 multiply-accumulate sites (gfx11)'
 # to_metal.py (on the HIP_LAST output, regen.py --metal): the Metal kernel and its host tables.
 TO_METAL_EXPECT = ('to_metal: 106 signatures and 20 calls take EfCtx instead of 117 pointer arguments, 5 pointer '
-                   'locals, 5450 table-helper calls, 49 hoisted terms and 109 products on the host')
+                   'locals, 5435 table-helper calls, 49 hoisted terms and 109 products on the host')
 # Files regen.py --metal DIR writes (the Metal build's OUT_DIR; never committed, PLAN 2.0).
 METAL_OUT = 'eval_check_ef.metal'
 METAL_RS_OUT = 'ef_tables.rs'
@@ -136,49 +139,51 @@ WMMA_GFX12_SLOTS = 12
 SMEM_GFX12_WORDS = 16
 # ... and 31 LogUp words: the 15 past ef_sm's 16 rows in the WMMA staging array (unused by LogUp blocks).
 SMEM_GFX12_LU_WORDS = 31
-WMMA_GFX12_EXPECT = ('wmma_hip: 132 of 259 chains, 4744 of 5031 Fp links on the matrix units (wmin 6, 1 x 12 slots, group 60), 0 chains without a free region')
+WMMA_GFX12_EXPECT = ('wmma_hip: 132 of 261 chains, 4726 of 5013 Fp links on the matrix units (wmin 6, 1 x 12 slots, group 60), 0 chains without a free region')
 HOIST_GFX12_EXPECT = HOIST_EXPECT
-SMEM_GFX12_EXPECT = ('smem_hip: 22 functions; gfx11 LDS words: main 16 of 84 (337 of 767 accesses), LogUp 31 of 84 (101 of 236)')
-ARCHSEL_EXPECT = ('archsel_hip: 3503 runs of 9695 lines selected by __GFX12__')
+SMEM_GFX12_EXPECT = ('smem_hip: 22 functions; gfx11 LDS words: main 16 of 84 (340 of 765 accesses), LogUp 31 of 80 (93 of 220)')
+# sm70_cuda.py (on the CUDA kernel only): the Volta forms of the preamble's folds.
+SM70_EXPECT = 'sm70_cuda: 9 folds with a Volta form'
+ARCHSEL_EXPECT = ('archsel_hip: 3540 runs of 9657 lines selected by __GFX12__')
 NS = 'namespace risc0::circuit::rv32im_v2 {'
 
 # mksub.py cut points: function, body lines, cut line, live values passed to the tail (+ input
 # loads re-issued there instead).
 MKSUB = [
-    'rv32im_v2_0: 1333 lines, cut at 672 (0.50), live 28 (+89 reloaded)',
-    'rv32im_v2_1: 1228 lines, cut at 571 (0.46), live 32 (+74 reloaded)',
-    'rv32im_v2_2: 1130 lines, cut at 508 (0.45), live 36 (+63 reloaded)',
-    'rv32im_v2_3: 908 lines, cut at 409 (0.45), live 6 (+22 reloaded)',
-    'rv32im_v2_4: 1340 lines, cut at 603 (0.45), live 90 (+2 reloaded)',
-    'rv32im_v2_5: 1288 lines, cut at 701 (0.54), live 13 (+0 reloaded)',
-    'rv32im_v2_6: 1126 lines, cut at 506 (0.45), live 88 (+47 reloaded)',
-    'rv32im_v2_7: 1343 lines, cut at 683 (0.51), live 29 (+10 reloaded)',
-    'rv32im_v2_8: 1031 lines, cut at 485 (0.47), live 35 (+1 reloaded)',
-    'rv32im_v2_9: 1083 lines, cut at 494 (0.46), live 35 (+7 reloaded)',
-    'rv32im_v2_10: 1404 lines, cut at 632 (0.45), live 12 (+35 reloaded)',
-    'rv32im_v2_11: 1124 lines, cut at 505 (0.45), live 92 (+45 reloaded)',
-    'rv32im_v2_12: 1252 lines, cut at 672 (0.54), live 65 (+25 reloaded)',
-    'rv32im_v2_13: 1217 lines, cut at 548 (0.45), live 13 (+57 reloaded)',
-    'rv32im_v2_14: 1247 lines, cut at 644 (0.52), live 44 (+82 reloaded)',
-    'rv32im_v2_15: 1288 lines, cut at 590 (0.46), live 67 (+57 reloaded)',
-    'rv32im_v2_16: 1007 lines, cut at 518 (0.51), live 17 (+26 reloaded)',
-    'rv32im_v2_17: 1185 lines, cut at 533 (0.45), live 50 (+17 reloaded)',
-    'rv32im_v2_18: 1051 lines, cut at 499 (0.47), live 19 (+13 reloaded)',
-    'rv32im_v2_19: 1021 lines, cut at 462 (0.45), live 111 (+25 reloaded)',
+    'rv32im_v2_0: 1360 lines, cut at 699 (0.51), live 28 (+89 reloaded)',
+    'rv32im_v2_1: 1248 lines, cut at 584 (0.47), live 32 (+74 reloaded)',
+    'rv32im_v2_2: 1134 lines, cut at 534 (0.47), live 36 (+55 reloaded)',
+    'rv32im_v2_3: 906 lines, cut at 407 (0.45), live 6 (+22 reloaded)',
+    'rv32im_v2_4: 1342 lines, cut at 603 (0.45), live 90 (+2 reloaded)',
+    'rv32im_v2_5: 1288 lines, cut at 703 (0.55), live 13 (+0 reloaded)',
+    'rv32im_v2_6: 1131 lines, cut at 508 (0.45), live 88 (+45 reloaded)',
+    'rv32im_v2_7: 1344 lines, cut at 688 (0.51), live 29 (+10 reloaded)',
+    'rv32im_v2_8: 1032 lines, cut at 491 (0.48), live 35 (+1 reloaded)',
+    'rv32im_v2_9: 1087 lines, cut at 504 (0.46), live 35 (+7 reloaded)',
+    'rv32im_v2_10: 1410 lines, cut at 634 (0.45), live 12 (+34 reloaded)',
+    'rv32im_v2_11: 1125 lines, cut at 506 (0.45), live 96 (+44 reloaded)',
+    'rv32im_v2_12: 1245 lines, cut at 666 (0.53), live 65 (+25 reloaded)',
+    'rv32im_v2_13: 1225 lines, cut at 551 (0.45), live 13 (+60 reloaded)',
+    'rv32im_v2_14: 1248 lines, cut at 632 (0.51), live 41 (+82 reloaded)',
+    'rv32im_v2_15: 1293 lines, cut at 584 (0.45), live 67 (+55 reloaded)',
+    'rv32im_v2_16: 1009 lines, cut at 512 (0.51), live 17 (+26 reloaded)',
+    'rv32im_v2_17: 1204 lines, cut at 541 (0.45), live 44 (+19 reloaded)',
+    'rv32im_v2_18: 1057 lines, cut at 499 (0.47), live 21 (+13 reloaded)',
+    'rv32im_v2_19: 1023 lines, cut at 460 (0.45), live 110 (+25 reloaded)',
 ]
 
 # (pass, extra arguments, lines its output must contain)
 PASSES = [
     ('remat.py', ['--maxops', '4', '--maxloads', '4'],
-     ['remat: 676 values, 1440 loads rematerialized, 676 stores dropped, slab words 304']),
-    ('lazyfp.py', [], ["lazyfp: {'cand': 5987, 'add': 88, 'sub': 494, 'mul': 265}"]),
-    ('close.py', ['--chain'], ['close: 231 closures, 157 chained']),
-    ('linkext.py', [], ['linkext: 5211 call sites']),
-    ('accfirst_cuda.py', [], ['accfirst_cuda: 240 tail lines, 41 pulled-in defs']),
+     ['remat: 681 values, 1455 loads rematerialized, 681 stores dropped, slab words 312']),
+    ('lazyfp.py', [], ["lazyfp: {'cand': 6006, 'add': 90, 'sub': 498, 'mul': 264}"]),
+    ('close.py', ['--chain'], ['close: 234 closures, 159 chained']),
+    ('linkext.py', [], ['linkext: 5193 call sites']),
+    ('accfirst_cuda.py', [], ['accfirst_cuda: 240 tail lines, 41 pulled-in defs, accumulator x995 (link 458u)']),
     ('mksplit2.py', [], []),
     ('remat_lu.py', ['--maxg', '4', '--maxops', '8'],
-     ["loads 130 {'keep': 37, 'remat': 93} stores 111 dropped 89"]),
-    ('mksm2.py', ['64', '64'], ['main words 84 acc 767 hot 701 | lu words 84 acc 236 hot 196']),
+     ["loads 132 {'keep': 35, 'remat': 97} stores 113 dropped 93"]),
+    ('mksm2.py', ['64', '64'], ['main words 84 acc 765 hot 699 | lu words 80 acc 220 hot 188']),
     ('mksub.py', ['--fns', ','.join('rv32im_v2_%d' % i for i in range(20)), '--lo', '0.45', '--hi', '0.55'],
      MKSUB),
 ]
@@ -318,6 +323,10 @@ def main():
             return metal_main(hip, metal_dir, check)
         with open(gen, newline='') as f:
             new = f.read()
+    vstats = []
+    new = sm70_cuda.convert(new, stats=vstats)
+    if vstats != [SM70_EXPECT]:
+        sys.exit('regen: EXPECT failed: sm70_cuda.py printed\n  %s\nnot\n  %s' % (vstats, SM70_EXPECT))
     outputs = []
 
     def chain(hip, slots, wmma_expect, nhot, nlu, hoist_expect, smem_expect, plain, lag_expect):

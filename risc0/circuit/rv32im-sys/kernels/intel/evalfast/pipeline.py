@@ -47,7 +47,7 @@ def run(script, *args, capture=False):
 # skipped fusion silently costs time). Pin what they do on the current
 # generated circuit so a generator change fails here instead of regressing.
 EXPECT = [
-    'idx32: 21 functions, 3481 loads',
+    'idx32: 21 functions, 3486 loads',
     'lincomb: 255 trees fused',
     'lincombF: 347 Fp trees fused',
 ]
