@@ -14,9 +14,9 @@
 
 //! Recursion eval_check on the Metal HAL (and the zkp `CircuitHal` impl), item C8.
 //!
-//! Host side of `ffi_supra.cu:73-117` (`risc0_circuit_recursion_cuda_eval_check`): the 158
+//! Host side of `ffi_supra.cu:73-117` (`risc0_circuit_recursion_cuda_eval_check`): the 160
 //! poly_mix powers go into a HAL-owned shared buffer (CUDA: `cudaMemcpyToSymbolAsync` into
-//! `__constant__ FpExt poly_mix[158]`), then the kernels C3 translated run over the evaluation
+//! `__constant__ FpExt poly_mix[160]`), then the kernels C3 translated run over the evaluation
 //! domain on the open batch:
 //! - `rg` (default since C15): `ec_rg_part_0..13`, the `lz` form below with a Metal-only
 //!   regrouping of the poly_fp sum into 14 parts (`cuda2metal_eval.py --split-rg`,
@@ -193,7 +193,7 @@ pub(crate) fn cpu_eval_check(
 
 impl<MH: MetalHash> MetalCircuitHal<MH> {
     /// Encode eval_check with an explicit variant and its PSOs into the open batch (no flush).
-    /// `poly_mix_pows` must hold the 158 powers. Tests call it with both variants.
+    /// `poly_mix_pows` must hold the 160 powers. Tests call it with both variants.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode_eval_check(
         &self,

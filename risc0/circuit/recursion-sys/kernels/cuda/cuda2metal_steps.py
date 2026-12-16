@@ -226,10 +226,14 @@ KERNEL_NAMES = [FILES[f]['kernel'] for f in FILES]
 # Fp::invalid() || reg == x); reg = x;`), and the macro_ops tail loses its two default writes of
 # the same offsets: +4 - 2 = +2 auto&, +2 asserts (the monolith moves 4378 -> 4380 the same way).
 # Every other count, and the other three files, are unchanged.
+# risc0 3.2 (the regenerated recursion circuit, zirgen 49f8a38): step_exec assert 4375 -> 4342,
+# device_auto_ref 1770 -> 1737, fp_zero 51 -> 0: the regenerated step_exec has none of 3.1's 51
+# defaults for an invalid read (`if (x == Fp::invalid()) x = 0;`) and 33 fewer guarded writes
+# (`auto&` + assert). Every other count, and the other three files, are unchanged.
 PINNED = {
     'step_exec': {
         'include': 1, 'qual.noinline': 38, 'qual.device_fn': 1, 'ctx_param': 39,
-        'arg_param': 119, 'device_auto_ref': 1770, 'assert': 4375, 'fp_zero': 51,
+        'arg_param': 119, 'device_auto_ref': 1737, 'assert': 4342, 'fp_zero': 0,
         'tally.assert_msg': 0, 'tally.extern_call': 275, 'tally.c1_bad': 0, 'wrapper': 1,
     },
     'step_verify_mem': {

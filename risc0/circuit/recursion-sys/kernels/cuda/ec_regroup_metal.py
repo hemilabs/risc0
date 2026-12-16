@@ -25,8 +25,9 @@ eval_check_split.py's own generator (the same tree, the same emitted part text, 
 ec_lazyredc.py pass) with two Metal-only changes:
 
 - FORCE_SPLIT: tree nodes split into their terms even below TARGET_OPS: the first and the last
-  top-level term of poly_fp's gated sum (x1101 * poly_mix[0] in part 0 and x12369 *
-  poly_mix[157] in part 5 on 3.1; x1101 / x12357 on 3.0), each one leaf whose subtree alone
+  top-level term of poly_fp's gated sum (x1092 * poly_mix[0] in part 0 and x12364 *
+  poly_mix[159] in part 5 on 3.2; x1101 / x12369 on 3.1, x1101 / x12357 on 3.0), each one leaf
+  whose subtree alone
   spilled to a ~2 KB stack. They are found from the tree structure (force_split_nodes), not by
   name, because zirgen renumbers the variables whenever the circuit changes;
 - GROUPS: an explicit packing of the leaves into parts (14 instead of 6).
@@ -88,26 +89,28 @@ def _r(a, b):
 
 
 # The leaves (indices in tree order with FORCE_SPLIT applied; `--leaves`) of each Metal part.
-# Original part 0 = leaves 0-44 (0-38 are x1101's terms), 1 = 45-64, 2 = 65-66, 3 = 67-68,
-# 4 = 69-91, 5 = 92-114 (102-114 are x12369's terms). Variable names are 3.1's (P31-08; the
-# leaf order and every leaf but 41 are unchanged from 3.0, see notes/P31-08.md). Measured
-# per-part GPU ms at po2 18 (C15 harness, 3.0 circuit, quiet window) in the comments; the
-# 6-part split was 10.85, 5.80, 4.41, 3.24, 6.03, 14.69 = 45.0 ms.
+# Original part 0 = leaves 0-47 (0-41 are the first top-level term's), 1 = 48-67, 2 = 68-69,
+# 3 = 70-71, 4 = 72-94, 5 = 95-117 (105-117 are the last top-level term's). Variable names are
+# 3.2's. 3.2 adds three small terms to the first top-level term (leaves 1, 15 and 29: 3, 4 and 4
+# ops) and moves every later leaf up by 3; the groups are 3.1's (P31-08) on the moved indices,
+# with the first term's 42 leaves halved by ops (777 / 764). Measured per-part GPU ms at po2 18
+# (C15 harness, 3.0 circuit, quiet window) in the comments; the 6-part split was 10.85, 5.80,
+# 4.41, 3.24, 6.03, 14.69 = 45.0 ms. Not re-measured on 3.2 (no Metal device).
 GROUPS = [
-    _r(0, 19),             # x1101 terms, first half                      2.07
-    _r(20, 38),            # x1101 terms, second half                     2.22
-    _r(39, 44),            # x284 x1110 x1389 x1633 x1856 x2311             2.06
-    _r(45, 63),            # x3875 and the Fp mix leaves of part 1          4.05
-    [64],                  # x4821                                          0.54
-    [65],                  # x5236                                          0.79
-    [66],                  # x6164                                          1.68
-    _r(67, 68),            # x7920 (a serial chain), x8081                  3.24
-    [69],                  # x9416                                          1.98
-    _r(70, 91),            # the small gated leaves of part 4               2.84
-    [92, 93, 94, 97],      # x11038 (x3), x11748                            2.36
-    [95, 96] + _r(98, 101),  # x11758 x11862 x11875 x12012                  0.86
-    _r(102, 109),          # x12369 terms: the short chains, x12223 x12226  0.93
-    _r(110, 114),          # x12369 terms: x12347 (x4), x12368              2.46
+    _r(0, 20),             # first top-level term, first half             2.07
+    _r(21, 41),            # first top-level term, second half            2.22
+    _r(42, 47),            # x284 x1101 x1380 x1624 x1847 x2302             2.06
+    _r(48, 66),            # x3866 and the Fp mix leaves of part 1          4.05
+    [67],                  # x4812                                          0.54
+    [68],                  # x5227                                          0.79
+    [69],                  # x6155                                          1.68
+    _r(70, 71),            # x7911 (a serial chain), x8072                  3.24
+    [72],                  # x9407                                          1.98
+    _r(73, 94),            # the small gated leaves of part 4               2.84
+    [95, 96, 97, 100],     # x11029 (x3), x11739                            2.36
+    [98, 99] + _r(101, 104),  # x11749 x11853 x11866 x12003                 0.86
+    _r(105, 112),          # last top-level term: the short chains, x12216 x12219  0.93
+    _r(113, 117),          # last top-level term: x12342 (x4), x12363       2.46
 ]
 NUM_PARTS = len(GROUPS)
 
@@ -117,9 +120,11 @@ NUM_PARTS = len(GROUPS)
 # 302 -> 316 ops, BIT_AND_ELEM's two new top_a/top_b constraints; part 2 1282 -> 1294) and +2
 # lazy REDC chain terms / +1 fold for the two new poly_mix terms. 3.0: 12075 ops, 1074/406,
 # part 2 1282.
-EXPECT = ('total ops 12087 leaves 115 groups 14 max leaf 2049; '
-          'lazy REDC: chain terms 1076, folds 407, from 16, materialized 115')
-PART_OPS = [452, 389, 1294, 2851, 146, 468, 1030, 2017, 1499, 416, 2097, 527, 301, 411]
+# 3.2: -5 ops (12082), three more leaves (118) in the first top-level term, parts 0-1 452/389 ->
+# 436/388; lazy REDC 1065 chain terms, 390 folds (the recursion fix's regenerated poly_fp).
+EXPECT = ('total ops 12082 leaves 118 groups 14 max leaf 2049; '
+          'lazy REDC: chain terms 1065, folds 390, from 16, materialized 115')
+PART_OPS = [436, 388, 1294, 2851, 146, 468, 1030, 2017, 1499, 416, 2097, 527, 301, 411]
 
 # Text hooks into eval_check_split.py (old, new); each `old` must occur exactly once.
 PATCHES = [
