@@ -26,13 +26,13 @@ pub const KECCAK_IDENTITY_PO2: usize = 17;
 /// Control ID of `identity.zkr` at [KECCAK_IDENTITY_PO2] under `"keccak-256"`: the code group's
 /// Merkle root at k1's LDE rate 1/16.
 pub const KECCAK_IDENTITY_CONTROL_ID: Digest =
-    digest!("d65f139e939d591f009dcb3c6d8a8cf32203d769911eea913f1bb77d67f2ca52");
+    digest!("493156dd21001e549e3d3a1e9d599109af66ad976569ef03f6ecc898e2e8dde1");
 
 /// Root of the control group holding only [KECCAK_IDENTITY_CONTROL_ID] (the zkVM's
 /// `MerkleGroup` of depth 8, zero-padded) under `"keccak-256"`: the control root of the
 /// Keccak identity stage's verifier parameters.
 pub const KECCAK_IDENTITY_CONTROL_ROOT: Digest =
-    digest!("6510779e067d7a264b95c88d98c37a57805ffa5a5ef1b01d7d6f7e3f4cbb4263");
+    digest!("62aaba10e854fe3b45204803dbda6b05dc42b46a95feec0bb20a416d629f3e63");
 
 #[cfg(all(test, feature = "prove"))]
 mod tests {
@@ -65,7 +65,7 @@ mod tests {
         assert_eq!(p2, pinned(&POSEIDON2_CONTROL_IDS, "identity.zkr"));
         assert_eq!(
             p2,
-            digest!("a681c3606ce2056a11db411f92591859d4813317383d4f1fa166e91bc8fe5648")
+            digest!("90e75f00ceb8091492e1a82499d01d01f6ab520f318beb31bccde23311ca5b03")
         );
         let sha = identity
             .compute_control_id_with_params(Sha256HashSuite::new_suite(), &StarkParams::V1)

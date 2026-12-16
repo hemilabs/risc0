@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The recursion circuit's tap set and constraint polynomial as the Solidity checker uses them:
-//! the DEF (12,371 PolyExt steps of `F/risc0/circuit/recursion/src/poly_ext.rs`, extracted to
+//! the DEF (12,366 PolyExt steps of `F/risc0/circuit/recursion/src/poly_ext.rs`, extracted to
 //! `data/def.json` by the V4 prototype's `model/extract.py`) with code column 7's tap folded to
 //! zero (App. C.2), and the tap layout (`data/taps.json`).
 
