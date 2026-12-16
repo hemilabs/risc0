@@ -63,6 +63,12 @@ impl<CH: CudaHash> CircuitWitnessGenerator<CudaHal<CH>> for CudaCircuitHal<CH> {
         true
     }
 
+    /// The CUDA witgen's stores are not checked against the cells' initial value, so the data
+    /// buffer starts zeroed: no INVALID fill, and no zeroize pass after witgen.
+    fn takes_zeroed_data(&self) -> bool {
+        true
+    }
+
     fn generate_witness(
         &self,
         mode: StepMode,
