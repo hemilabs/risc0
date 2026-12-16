@@ -14,10 +14,11 @@ Usage: python3 gen_multipass.py <mono_amalg.cpp> <pass1_output.cpp> <pass2_outpu
 import re
 import sys
 
-# --- v3.1.0 rebase: multipass re-derived --------------------------------
+# --- v3.2.0: multipass re-derived ----------------------------------------
 # The cross-boundary constants below (CROSS_X33_INDICES, BOUNDARY_BYVAL_EXTS,
-# CROSS_X34_INDICES) and PM=484 were re-derived for the risc0 v3.1.0 rv32im
-# circuit DAG by a dataflow analysis of the mono amalgamation
+# CROSS_X34_INDICES) and PM=488 were re-derived for the risc0 v3.2.0 rv32im
+# circuit DAG (as for v3.1.0: 196 x33 slots, PM=484) by a dataflow analysis of the
+# mono amalgamation
 # (intel_eval_check_mono.cpp). The poly_fp accumulator chain threads two local
 # arrays -- x33 (Fp[1018]) and x34 (FpExt[125]) -- plus the running FpExt total
 # (passed by value) down through rv32im_v2_19..0. Splitting at the v10->v9 call
@@ -47,7 +48,7 @@ def gen_stub(pass_num):
     proving with a mis-derived kernel."""
     msg = (
         "multipass eval_check is unavailable: its cross-boundary derivation in "
-        "gen_multipass.py has not been re-done for the risc0 v3.1.0 circuit. "
+        "gen_multipass.py has not been re-done for the current circuit. "
         "Unset RISC0_MULTIPASS to use the production mono RISC0_INTEL_EVAL_FAST "
         "kernel."
     )
@@ -64,7 +65,7 @@ def gen_stub(pass_num):
             'const void*,\n    const void*, const void*, uint32_t, uint32_t, uint32_t)'
         )
     return (
-        "// Stub: multipass eval_check deferred for the v3.1.0 circuit\n"
+        "// Stub: multipass eval_check deferred for the current circuit\n"
         "// (gen_multipass.py MULTIPASS_SUPPORTED=False).\n"
         "#include <cstdint>\n#include <cstring>\n\n"
         f"{sig} {{\n"
@@ -73,35 +74,35 @@ def gen_stub(pass_num):
     )
 
 
-# Cross-boundary x33 indices (196): x33[k] written in pass1 (v10..v19) and read
-# in pass2 (v9..v0), from the dataflow analysis of the v3.1.0 mono described above.
+# Cross-boundary x33 indices (199): x33[k] written in pass1 (v10..v19) and read
+# in pass2 (v9..v0), from the dataflow analysis of the v3.2.0 mono described above.
 CROSS_X33_INDICES = [
-    124, 129, 132, 135, 137, 183, 197, 206, 238, 253, 270, 271, 272, 274, 285, 299,
-    300, 305, 320, 344, 362, 365, 376, 377, 385, 387, 388, 403, 404, 405, 406, 409,
-    414, 416, 422, 428, 430, 434, 435, 441, 443, 444, 445, 446, 447, 448, 449, 450,
-    451, 452, 453, 463, 464, 465, 466, 468, 474, 481, 504, 505, 506, 507, 508, 538,
-    544, 545, 546, 547, 548, 549, 550, 569, 572, 577, 589, 597, 601, 605, 609, 610,
-    629, 630, 631, 633, 634, 635, 636, 637, 638, 639, 640, 641, 642, 643, 644, 645,
-    646, 650, 673, 674, 675, 676, 677, 678, 679, 680, 681, 682, 683, 708, 709, 710,
-    711, 712, 713, 716, 717, 718, 719, 720, 721, 722, 723, 724, 725, 726, 727, 728,
-    729, 730, 731, 732, 733, 734, 737, 742, 743, 745, 746, 747, 748, 749, 750, 751,
-    752, 753, 754, 755, 756, 757, 758, 759, 760, 761, 762, 763, 764, 765, 766, 767,
-    768, 769, 770, 771, 772, 773, 774, 867, 869, 870, 876, 960, 969, 981, 983, 984,
-    985, 986, 987, 988, 992, 994, 995, 996, 997, 999, 1001, 1002, 1003, 1004, 1006, 1008,
-    1009, 1010, 1015, 1017,
+    126, 131, 134, 137, 139, 185, 199, 208, 238, 253, 272, 273, 274, 276, 284, 289,
+    303, 304, 309, 324, 346, 364, 367, 378, 388, 390, 391, 406, 407, 408, 409, 412,
+    417, 419, 421, 428, 433, 437, 444, 446, 447, 448, 449, 450, 451, 452, 453, 454,
+    455, 456, 467, 468, 469, 471, 477, 484, 488, 489, 506, 507, 508, 509, 510, 538,
+    544, 545, 546, 547, 548, 549, 550, 569, 572, 576, 578, 580, 586, 587, 593, 601,
+    605, 609, 613, 631, 632, 634, 635, 636, 637, 638, 639, 640, 641, 642, 643, 644,
+    645, 646, 647, 648, 649, 656, 676, 677, 678, 679, 680, 681, 682, 683, 684, 685,
+    686, 711, 712, 713, 714, 715, 716, 719, 720, 721, 722, 723, 724, 725, 726, 727,
+    728, 729, 730, 731, 732, 733, 734, 735, 736, 737, 740, 745, 746, 748, 749, 750,
+    751, 752, 753, 754, 755, 756, 757, 758, 759, 760, 761, 762, 763, 764, 765, 766,
+    767, 768, 769, 770, 771, 772, 773, 774, 775, 776, 777, 871, 873, 874, 875, 881,
+    967, 978, 988, 990, 991, 992, 993, 996, 998, 999, 1000, 1001, 1003, 1005, 1006, 1007,
+    1008, 1010, 1012, 1013, 1014, 1019, 1021,
 ]
 
 PASS1_FNS = list(range(19, 9, -1))  # 19..10
 PASS2_FNS = list(range(9, -1, -1))   # 9..0
 
 # The by-value FpExt args at the v10→v9 boundary
-BOUNDARY_BYVAL_EXTS = ['x1396', 'x745', 'x736', 'arg23', 'arg24', 'arg25', 'arg26']
+BOUNDARY_BYVAL_EXTS = ['x1398', 'x756', 'x747', 'arg23', 'arg24', 'arg25', 'arg26']
 
 # Cross-boundary x34 (FpExt) indices: arg2[k] written by pass1 (v10..v19) and
-# read by pass2 (v9..v0). v3.1.0: x34[1] is written by v13 and read by v9;
-# x34[3] is written by v12 and read by v9. Neither is written by the poly_fp
-# preamble, so both must cross (a pass2 that omits x34[1] reads an
-# uninitialized FpExt slot). Derived by the dataflow analysis described above.
+# read by pass2 (v9..v0): x34[1] and x34[3] (v3.1.0 and v3.2.0; in v3.1.0 written by
+# v13 and v12, read by v9). Neither is written by the poly_fp preamble, so both
+# must cross (a pass2 that omits x34[1] reads an uninitialized FpExt slot).
+# Derived by the dataflow analysis described above.
 CROSS_X34_INDICES = [1, 3]
 
 
@@ -361,7 +362,7 @@ extern "C" const char* risc0_circuit_rv32im_intel_eval_check_pass1(
         auto* out = static_cast<Fp*>(const_cast<void*>(d_out));
         auto* mix = static_cast<Fp*>(const_cast<void*>(d_mix));
         auto* poly_mix = static_cast<FpExt*>(const_cast<void*>(d_poly_mix));
-        constexpr uint32_t WG = 256, PM = 484;  // v3.1.0: poly_mix is 484 wide (see MULTIPASS_SUPPORTED)
+        constexpr uint32_t WG = 256, PM = 488;  // v3.2.0: poly_mix is 488 wide (see MULTIPASS_SUPPORTED)
         uint32_t gs = ((domain + WG - 1) / WG) * WG;
         q->submit([&](sycl::handler& h) {
             sycl::local_accessor<FpExt, 1> slm(sycl::range<1>(PM), h);
@@ -412,7 +413,7 @@ extern "C" const char* risc0_circuit_rv32im_intel_eval_check_pass2(
         auto* poly_mix = static_cast<FpExt*>(const_cast<void*>(d_poly_mix));
         Fp rou_val;
         std::memcpy(&rou_val, &rou_raw, sizeof(uint32_t));
-        constexpr uint32_t WG = 256, PM = 484;  // v3.1.0: poly_mix is 484 wide (see MULTIPASS_SUPPORTED)
+        constexpr uint32_t WG = 256, PM = 488;  // v3.2.0: poly_mix is 488 wide (see MULTIPASS_SUPPORTED)
         uint32_t gs = ((domain + WG - 1) / WG) * WG;
         q->submit([&](sycl::handler& h) {
             sycl::local_accessor<FpExt, 1> slm(sycl::range<1>(PM), h);
@@ -459,7 +460,7 @@ def main():
             f.write(gen_stub(2))
         print(
             "  gen_multipass: MULTIPASS_SUPPORTED=False -- wrote stub pass1/pass2; "
-            "multipass deferred for the v3.1.0 circuit, mono RISC0_INTEL_EVAL_FAST "
+            "multipass deferred for the current circuit, mono RISC0_INTEL_EVAL_FAST "
             "is the production path",
             file=sys.stderr,
         )
