@@ -77,9 +77,9 @@ fn preload(dir: &Path) -> Result<()> {
 }
 
 /// Item P31-12: the proving key in the resolved component ([component_dir]: rzup's
-/// `risc0-groth16` 0.2.0, or `RISC0_GROTH16_DIR`) must be the one [crate::verifying_key] verifies
-/// with (the v0.2.0 ceremony), so that a directory holding another ceremony's key (such as
-/// v0.1.0's, which the 3.1 verifier rejects) is a clear error before anything is loaded, not a
+/// `risc0-groth16` 0.3.0, or `RISC0_GROTH16_DIR`) must be the one [crate::verifying_key] verifies
+/// with (the v0.3.0 setup, 2026-12-01.1), so that a directory holding another setup's key (such as
+/// v0.2.0's, which the 3.2 verifier rejects) is a clear error before anything is loaded, not a
 /// wrap that fails verification. Reads the zkey header (a few KB) once per key file.
 fn check_key(setup: &SetupParams) -> Result<()> {
     static CHECKED: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
@@ -99,7 +99,7 @@ fn check_key(setup: &SetupParams) -> Result<()> {
     {
         return Err(anyhow!(
             "the groth16 proving key {} does not match this verifier's key: install the \
-             risc0-groth16 0.2.0 component (rzup install risc0-groth16 0.2.0), or point \
+             risc0-groth16 0.3.0 component (rzup install risc0-groth16 0.3.0), or point \
              RISC0_GROTH16_DIR at it",
             setup.srs_path.as_path().display()
         ));
@@ -727,8 +727,8 @@ mod tests {
         assert!(format!("{err:#}").contains("seal has 12 bytes"), "{err:#}");
     }
 
-    /// Item P31-12: the resolved component's key is the 3.1 verifier's (v0.2.0); another
-    /// ceremony's key (v0.1.0, 3.0's, when it is installed beside it) is a clear error.
+    /// Item P31-12: the resolved component's key is the 3.2 verifier's (v0.3.0); another
+    /// setup's key (v0.2.0, 3.1's, when it is installed beside it) is a clear error.
     #[test]
     fn key_of_another_ceremony_is_a_clear_error() {
         let Ok(dir) = component_dir() else {
@@ -736,7 +736,7 @@ mod tests {
             return;
         };
         check_key(&SetupParams::new(&dir).unwrap()).unwrap();
-        let old = dir.with_file_name("v0.1.0-risc0-groth16");
+        let old = dir.with_file_name("v0.2.0-risc0-groth16");
         if !old.join("stark_verify_final.zkey").is_file() {
             eprintln!("skipped the old-key half: nothing at {}", old.display());
             return;
