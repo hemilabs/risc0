@@ -73,7 +73,9 @@
 //! 4 GiB budget keeps ~150 MiB beside it and the process-wide pipeline objects (46-62 MiB); about
 //! +2 ms of GPU time per proof. [SplitH::Auto] / [TwLent::Auto] take the reduced layouts only
 //! where the faster ones do not leave [AUTO_HEADROOM_BYTES] ([choose_layout]). (The 3.0 key,
-//! v0.1.0: 5,635,930 elements, 3890-3900 MiB.)
+//! v0.1.0: 5,635,930 elements, 3890-3900 MiB.) The 3.2 key (rzup `risc0-groth16` 0.3.0) plans
+//! 4416.2 MiB whole, 4327.9 MiB split and 4199.9 MiB split + lent twiddles (M5 Max, 2026-12-16):
+//! no layout fits a 4 GiB budget any more, and zk-miner's smallest tier is 4.5 GiB.
 
 use std::{
     fs::File,
