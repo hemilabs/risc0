@@ -66,22 +66,31 @@ struct DeviceContext {
 struct HostContext {
   DeviceContext* ctx;
 
-  HostContext(ExecBuffers* buffers, PreflightTrace* preflight, size_t cycles) {
-    CUDA_OK(cudaMallocManaged(&ctx, sizeof(DeviceContext)));
+  HostContext(ExecBuffers* buffers, PreflightTrace* preflight, size_t cycles, cudaStream_t stream) {
+#ifdef __HIPCC__
+#define KECCAK_MANAGED(p, n) cudaMallocManaged(p, n)
+#else
+    // Host-visible until attached to `stream` below: another thread's kernels may be running, and
+    // without concurrent managed access the host must not touch globally attached managed memory
+    // meanwhile (see attachManagedToStream).
+    const unsigned flags = managedNeedsStreamAttach() ? cudaMemAttachHost : cudaMemAttachGlobal;
+#define KECCAK_MANAGED(p, n) cudaMallocManaged(p, n, flags)
+#endif
+    CUDA_OK(KECCAK_MANAGED(&ctx, sizeof(DeviceContext)));
 
-    CUDA_OK(cudaMallocManaged(&ctx->data, sizeof(Buffer)));
+    CUDA_OK(KECCAK_MANAGED(&ctx->data, sizeof(Buffer)));
     ctx->data->buf = buffers->data.buf;
     ctx->data->rows = buffers->data.rows;
     ctx->data->cols = buffers->data.cols;
     ctx->data->checkedReads = buffers->data.checkedReads;
 
-    CUDA_OK(cudaMallocManaged(&ctx->global, sizeof(Buffer)));
+    CUDA_OK(KECCAK_MANAGED(&ctx->global, sizeof(Buffer)));
     ctx->global->buf = buffers->global.buf;
     ctx->global->rows = buffers->global.rows;
     ctx->global->cols = buffers->global.cols;
     ctx->global->checkedReads = buffers->global.checkedReads;
 
-    CUDA_OK(cudaMallocManaged(&ctx->preflight, sizeof(PreflightTrace)));
+    CUDA_OK(KECCAK_MANAGED(&ctx->preflight, sizeof(PreflightTrace)));
 
     CUDA_OK(cudaMalloc(&ctx->preflight->preimages, preflight->preimagesSize * sizeof(KeccakState)));
     CUDA_OK(cudaMemcpy(ctx->preflight->preimages,
@@ -102,6 +111,11 @@ struct HostContext {
                        preflight->runOrder,
                        cycles * sizeof(uint32_t),
                        cudaMemcpyHostToDevice));
+#ifndef __HIPCC__
+    // The kernels that read ctx run on `stream`; the destructor reads it after the stream's sync.
+    attachManagedToStream(stream, {ctx, ctx->data, ctx->global, ctx->preflight});
+#endif
+#undef KECCAK_MANAGED
   }
 
   ~HostContext() {
@@ -195,8 +209,8 @@ const char* risc0_circuit_keccak_cuda_witgen(uint32_t mode,
                                              PreflightTrace* preflight,
                                              uint32_t lastCycle) {
   try {
-    HostContext ctx(buffers, preflight, lastCycle);
     CudaStream stream;
+    HostContext ctx(buffers, preflight, lastCycle, stream);
 
     auto cfg = getSimpleConfig(lastCycle);
     switch (mode) {

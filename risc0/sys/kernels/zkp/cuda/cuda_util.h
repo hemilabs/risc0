@@ -26,8 +26,10 @@
 #endif
 #endif
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #ifndef __HIPCC__
 #include <cuda_runtime.h>
 #endif
@@ -123,6 +125,40 @@ inline LaunchConfig getCachedSimpleConfig(uint32_t count) {
   int grid = (count + blocks[device] - 1) / blocks[device];
   return LaunchConfig{grid, blocks[device], 0};
 }
+
+#ifndef __HIPCC__
+// Whether the current device lacks concurrent managed access (any GPU under Windows WDDM). There,
+// while a kernel runs anywhere on the device the host must not touch managed memory attached
+// globally (cudaMallocManaged's default): the touch faults (STATUS_IN_PAGE_ERROR on Windows), and
+// another thread's kernels (another proof, a Groth16 key upload) can be running at any time.
+// Memory attached to one stream (cudaMemAttachSingle) stays host-accessible whenever that stream
+// is idle, whatever the other streams run.
+inline bool managedNeedsStreamAttach() {
+  static std::atomic<int> cached[16] = {}; // 0 unknown, 1 no, 2 yes
+  int device = 0;
+  CUDA_OK(cudaGetDevice(&device));
+  if (device < 0 || device >= 16)
+    return true;
+  if (!cached[device]) {
+    int concurrent = 0;
+    CUDA_OK(cudaDeviceGetAttribute(&concurrent, cudaDevAttrConcurrentManagedAccess, device));
+    cached[device] = concurrent ? 1 : 2;
+  }
+  return cached[device] == 2;
+}
+
+// Attaches managed allocations to `stream` (cudaMemAttachSingle) and waits for the attach, after
+// which the host may access them whenever `stream` is idle. Kernels that read them must run on
+// `stream`. A no-op on devices with concurrent managed access. When `stream` is destroyed the
+// allocations revert to the visibility they were allocated with.
+inline void attachManagedToStream(cudaStream_t stream, std::initializer_list<void*> ptrs) {
+  if (!managedNeedsStreamAttach())
+    return;
+  for (void* p : ptrs)
+    CUDA_OK(cudaStreamAttachMemAsync(stream, p, 0, cudaMemAttachSingle));
+  CUDA_OK(cudaStreamSynchronize(stream));
+}
+#endif
 
 #ifdef __HIPCC__
 // launchKernel, with the kernel on a hop scope (hip_hop.h) when `hop`: for kernels expected to
