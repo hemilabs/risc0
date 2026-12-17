@@ -27,7 +27,9 @@
 
 use risc0_core::field::baby_bear::P;
 
-use crate::core::hash::keccak::{pow_ok, pow_valid, TAG_POW};
+#[cfg(target_arch = "x86_64")]
+use crate::core::hash::keccak::TAG_POW;
+use crate::core::hash::keccak::{pow_ok, pow_valid};
 
 /// A proof-of-work search. Implementations may run anywhere (a GPU, another process); the prover
 /// re-checks what they return.

@@ -693,13 +693,11 @@ pub(crate) const EF_TABLE_LEN: usize = 2 * ef::EF_NPM + 1;
 
 const _: () = assert!(ef::EF_NPC == NUM_POLY_MIX_POWERS);
 const _: () = assert!(ef::EF_NPM == ef::EF_NPC + ef::RK_QN + ef::RK_HN);
-// The table size the 3.1 circuit's kernels were validated with (P31-03: 484 powers + 109 products
-// + 49 hoisted terms). A literal on purpose: a regenerated circuit must fail here until its
-// evalfast kernels have been re-checked bit-exact (docs/metal-port/notes/P31-03.md). The 3.2
-// circuit's kernels are regenerated (488 + 109 + 49 = 646) and bit-exact on CUDA and ROCm, but
-// not yet re-checked on Metal: run `cargo test -p risc0-circuit-rv32im --features metal --lib` on
-// a Mac, then set this to 646 and the literal below to 488.
-const _: () = assert!(ef::EF_NPM == 642);
+// The table size the 3.2 circuit's kernels were validated with on Metal (488 powers + 109 products
+// + 49 hoisted terms; 642 on 3.1, P31-03). A literal on purpose: a regenerated circuit must fail
+// here until its evalfast kernels have been re-checked bit-exact (docs/metal-port/notes/P31-03.md)
+// with `cargo test -p risc0-circuit-rv32im --features metal --lib` on a Mac.
+const _: () = assert!(ef::EF_NPM == 646);
 
 /// The evalfast table buffer contents (CUDA `ef_prep` + `ef_prep_n` on the host; the kernel reads
 /// each FpExt as 4 raw words, which is the in-memory form of [ExtVal]):
@@ -740,10 +738,9 @@ pub(crate) fn ef_table(
 
 // The baseline kernel's `poly_mix` table has `kNumPolyMixPows` entries (eval_check.cuh), and
 // evalfast is generated for the same count (EF_NPC; to_metal.py checks it against
-// kNumPolyMixPows and the kernel static_asserts it); a circuit change must regenerate both. 484 is
-// the 3.1 circuit (458 on 3.0; 488 on 3.2, pending the Metal re-check above), kept as a literal
-// tripwire like the EF_NPM one above.
-const _: () = assert!(NUM_POLY_MIX_POWERS == 484);
+// kNumPolyMixPows and the kernel static_asserts it); a circuit change must regenerate both. 488 is
+// the 3.2 circuit (458 on 3.0, 484 on 3.1), kept as a literal tripwire like the EF_NPM one above.
+const _: () = assert!(NUM_POLY_MIX_POWERS == 488);
 const _: () = assert!(std::mem::size_of::<ExtVal>() == 4 * std::mem::size_of::<u32>());
 const _: () = assert!(std::mem::size_of::<Val>() == std::mem::size_of::<u32>());
 
