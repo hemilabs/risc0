@@ -418,8 +418,9 @@ fn wrap_after_stark_peak_is_not_stark_plus_key() {
 
 /// Item G13 (c): with nothing else allocated, `prestart_prover` loads the key in the background
 /// (identity_p254 would run meanwhile) when the working-set limit has room for it and
-/// identity_p254's reserve, and the wrap then finds it cached; under a 4 GiB budget it does not
-/// load early (the wrap loads it after `pre_gpu`, and still fits). Each proof verifies.
+/// identity_p254's reserve, and the wrap then finds it cached; under the minimum budget
+/// ([MIN_TIER_BUDGET]) it does not load early (the wrap loads it after `pre_gpu`, and still fits).
+/// Each proof verifies.
 #[test]
 fn early_key_load_follows_the_budget() {
     let _lock = gpu_test_lock();
@@ -442,7 +443,7 @@ fn early_key_load_follows_the_budget() {
     for (budget, early) in [
         (None, true),
         (Some(8u64 << 30), true),
-        (Some(4u64 << 30), false),
+        (Some(MIN_TIER_BUDGET), false),
     ] {
         let _env = EnvGuard::set(
             risc0_groth16_sys::metal::MAX_WORKING_SET_ENV,
@@ -474,17 +475,23 @@ fn early_key_load_follows_the_budget() {
     crate::prove::release_srs().unwrap();
 }
 
-/// Item G10: with the default memory switches the whole wrap (key load, witness, proof) fits a
-/// 4 GiB working-set budget (the minimum tier, PLAN 9.1); with the G9 layout
+/// The smallest working-set budget zk-miner gives a Metal worker (its `GROTH16_MIN_LIMIT`, the
+/// owner-active tier of a 16 or 18 GB Mac). It was 4 GiB with the 3.1 key (v0.2.0: smallest
+/// layout 3885.0 MiB planned); the 3.2 key (v0.3.0) plans whole 4416.2, split_h 4327.9 and
+/// split_h + tw_lent 4199.9 MiB, which no longer fits 4 GiB, so the tier is 4.5 GiB.
+const MIN_TIER_BUDGET: u64 = 4608 << 20;
+
+/// Item G10: with the default memory switches the whole wrap (key load, witness, proof) fits the
+/// minimum tier's working-set budget ([MIN_TIER_BUDGET], PLAN 9.1); with the G9 layout
 /// (`RISC0_G16_METAL_G10=0`) the same budget refuses it cleanly before loading. Reports the peak
 /// device allocation and the process' peak physical footprint of a cold wrap and a cached one.
 #[test]
-fn wrap_under_4gib_budget() {
+fn wrap_under_the_minimum_budget() {
     let _lock = gpu_test_lock();
     if !available() {
         return;
     }
-    let budget = 4u64 << 30;
+    let budget = MIN_TIER_BUDGET;
     let _env = EnvGuard::set(
         risc0_groth16_sys::metal::MAX_WORKING_SET_ENV,
         Some(budget.to_string()),
@@ -495,7 +502,7 @@ fn wrap_under_4gib_budget() {
         let err = crate::prove::shrink_wrap(seal_words()).unwrap_err();
         assert!(
             format!("{err:#}").contains("working-set budget exceeded"),
-            "G9 layout under 4 GiB: {err:#}"
+            "G9 layout under {budget} B: {err:#}"
         );
     }
     if risc0_groth16_sys::metal::prover::MemOptions::from_env()
@@ -511,7 +518,7 @@ fn wrap_under_4gib_budget() {
         let sampler = PeakSampler::start();
         let t = Instant::now();
         let seal = crate::prove::shrink_wrap(seal_words())
-            .unwrap_or_else(|e| panic!("the wrap failed under 4 GiB ({what}): {e:#}"));
+            .unwrap_or_else(|e| panic!("the wrap failed under {budget} B ({what}): {e:#}"));
         let elapsed = t.elapsed();
         let (peak, footprint) = sampler.finish_both();
         Verifier::new(
@@ -525,7 +532,7 @@ fn wrap_under_4gib_budget() {
         .verify()
         .unwrap();
         eprintln!(
-            "G10 wrap under 4 GiB ({what}): {elapsed:?}; device allocation before {:.1} MiB, peak \
+            "G10 wrap under {budget} B ({what}): {elapsed:?}; device allocation before {:.1} MiB, peak \
              {:.1} MiB; process peak footprint {:.1} MiB",
             mib(before),
             mib(peak),
