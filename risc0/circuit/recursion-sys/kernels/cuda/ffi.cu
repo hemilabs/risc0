@@ -71,8 +71,9 @@ static bool recAsync() {
 #ifdef _WIN32
     // Off by default on Windows: the contexts are managed memory, which the host reads between
     // kernels (e.g. verifyWom's numCycles), and under WDDM (no concurrentManagedAccess) a host
-    // access while a kernel is in flight faults (STATUS_IN_PAGE_ERROR). RISC0_CUDA_REC_WITGEN=1
-    // turns it on.
+    // access while a kernel is in flight faults (STATUS_IN_PAGE_ERROR). The contexts are now
+    // attached to their stream (attachManagedToStream), but the async path is not yet re-tested
+    // on Windows. RISC0_CUDA_REC_WITGEN=1 turns it on.
     return e && e[0] == '1';
 #else
     return !(e && e[0] == '0');
@@ -1074,6 +1075,11 @@ struct HostExecContext {
                   )
       : cfg(getSimpleConfig(trace->numCycles)), numCycles(trace->numCycles) {
     g_execCache.ensure(trace->numCycles, trace->numWoms, trace->numIops);
+#ifndef __HIPCC__
+    // Before the host writes ctx: another thread's kernels may be running (see
+    // attachManagedToStream). The kernels that read ctx all run on `stream`.
+    attachManagedToStream(stream, {g_execCache.ctx, g_execCache.trace});
+#endif
 
     ctx = g_execCache.ctx;
     ctx->buffers.ctrl = buffers->ctrl;
@@ -1128,18 +1134,19 @@ struct HostExecContext {
       CUDA_OK(cudaMemsetAsync(g_execCache.womIndex, 0, trace->numCycles * sizeof(uint32_t), stream));
       return;
     }
+    // The device pointers from g_execCache, not read back from ctx (managed memory).
     CUDA_OK(cudaMemcpy(
-        ctx->trace->wom, trace->wom, trace->numWoms * sizeof(FpExt), cudaMemcpyHostToDevice));
-    CUDA_OK(cudaMemcpy(ctx->trace->cycles,
+        g_execCache.wom, trace->wom, trace->numWoms * sizeof(FpExt), cudaMemcpyHostToDevice));
+    CUDA_OK(cudaMemcpy(g_execCache.cycles,
                        trace->cycles,
                        trace->numCycles * sizeof(PreflightCycle),
                        cudaMemcpyHostToDevice));
     CUDA_OK(cudaMemcpy(
-        ctx->trace->iops, trace->iops, trace->numIops * sizeof(FpExt), cudaMemcpyHostToDevice));
-    CUDA_OK(cudaMemset(ctx->womRows,
+        g_execCache.iops, trace->iops, trace->numIops * sizeof(FpExt), cudaMemcpyHostToDevice));
+    CUDA_OK(cudaMemset(g_execCache.womRows,
                        kInvalidPattern,
                        trace->numCycles * kMaxWomRowsPerCycle * sizeof(WomArgumentRow)));
-    CUDA_OK(cudaMemset(ctx->womIndex, 0, trace->numCycles * sizeof(uint32_t)));
+    CUDA_OK(cudaMemset(g_execCache.womIndex, 0, trace->numCycles * sizeof(uint32_t)));
   }
 
   ~HostExecContext() {
@@ -1420,6 +1427,10 @@ struct HostAccumContext {
   HostAccumContext(AccumBuffers* buffers, size_t workCycles, size_t totalCycles)
       : cfg(getSimpleConfig(workCycles)), workCycles(workCycles) {
     g_accumCache.ensure(workCycles);
+#ifndef __HIPCC__
+    // As HostExecContext's: the kernels that read ctx all run on `stream`.
+    attachManagedToStream(stream, {g_accumCache.ctx});
+#endif
 
     ctx = g_accumCache.ctx;
     ctx->buffers.ctrl = buffers->ctrl;
@@ -1449,7 +1460,7 @@ struct HostAccumContext {
     }
     std::vector<FpExt> accumInit(workCycles, FpExt(1));
     CUDA_OK(cudaMemcpy(
-        ctx->accum, accumInit.data(), workCycles * sizeof(FpExt), cudaMemcpyHostToDevice));
+        g_accumCache.accum, accumInit.data(), workCycles * sizeof(FpExt), cudaMemcpyHostToDevice));
   }
 
   ~HostAccumContext() {
@@ -1540,7 +1551,8 @@ struct HostAccumContext {
       return;
     }
 #endif
-    sppark::calcPrefixProducts(ctx->accum, ctx->workCycles);
+    // The host copies of ctx->accum and ctx->workCycles (managed memory, see syncSteps).
+    sppark::calcPrefixProducts(g_accumCache.accum, workCycles);
     CUDA_OK(cudaStreamSynchronize(stream));
   }
 
