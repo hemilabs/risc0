@@ -54,7 +54,7 @@ namespace cuda { namespace std { using ::std::array; } }
 #include <hipcub/hipcub.hpp>
 #endif
 
-// Async recursion witgen (off by default on Windows: see recAsync; kill switch
+// Async recursion witgen (off by default on Windows HIP: see recAsync; kill switch
 // RISC0_CUDA_REC_WITGEN=0 restores the synchronous path): the witgen uploads and the accum's initial ones go on the context's stream
 // (cudaMemcpyAsync/cudaMemsetAsync, a fill kernel) instead of the legacy stream, thrust's temporary storage comes from a per-thread cache and runs on that
 // stream (no cudaMalloc/cudaFree per proof: cudaFree synchronizes the device and both take a
@@ -68,12 +68,13 @@ static bool recAsync() {
 #ifdef REC_ASYNC_AVAILABLE
   static const bool on = [] {
     const char* e = std::getenv("RISC0_CUDA_REC_WITGEN");
-#ifdef _WIN32
-    // Off by default on Windows: the contexts are managed memory, which the host reads between
-    // kernels (e.g. verifyWom's numCycles), and under WDDM (no concurrentManagedAccess) a host
-    // access while a kernel is in flight faults (STATUS_IN_PAGE_ERROR). The contexts are now
-    // attached to their stream (attachManagedToStream), but the async path is not yet re-tested
-    // on Windows. RISC0_CUDA_REC_WITGEN=1 turns it on.
+#if defined(_WIN32) && defined(__HIPCC__)
+    // Off by default on Windows HIP: not tested there. On Windows CUDA it is on, as elsewhere:
+    // under WDDM (no concurrentManagedAccess) a host access to the managed contexts while a kernel
+    // is in flight faults (STATUS_IN_PAGE_ERROR), but the contexts are attached to their stream
+    // (attachManagedToStream) and the host touches them only while that stream is idle; the
+    // async path reads their fields from host copies (see verifyWom). RISC0_CUDA_REC_WITGEN=1
+    // turns it on.
     return e && e[0] == '1';
 #else
     return !(e && e[0] == '0');
